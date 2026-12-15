@@ -185,7 +185,7 @@ static POINT project(V pos, Matrix view, RECT area, float focal) {
     return (POINT){x, y};
 }
 
-bool ds_room3d_draw(HDC dc, RECT area, const DsWorld *w, double bearing, int step, bool dark,
+bool ds_room3d_draw(HDC dc, RECT area, const DsWorld *w, double bearing, int x, int y, bool dark,
                     DsViewAnchors *anchors, unsigned exit_id, double approach) {
     int width = area.right - area.left, height = area.bottom - area.top;
     if (!w || !w->cur_level || width < 4 || height < 4) return false;
@@ -197,11 +197,20 @@ bool ds_room3d_draw(HDC dc, RECT area, const DsWorld *w, double bearing, int ste
     V dir = v(sinf(angle), 0, -cosf(angle));
     /* A turn pivots from inside the room. The step keys shift that position
      * and a route translates the camera all the way through its doorway. */
-    V eye = Vector3Add(v(-.34f, 1.65f, .53f), Vector3Scale(dir, step * .23f));
+    const DsSpaceRec *room = w->cur_space;
+    float u = 2.f * (x + (room->width % 2 ? 0 : .5f)) / fmaxf(1, room->width);
+    float t = 2.f * (y + (room->depth % 2 ? 0 : .5f)) / fmaxf(1, room->depth);
+    V eye = v(Clamp(u, -.91f, .91f) * scene.rx, 1.65f, Clamp(t, -.91f, .91f) * scene.rz);
     if (moving && approach > 0) {
         V dest = scene.door[exit_id];
         dest.y = eye.y;
-        eye = Vector3Lerp(eye, Vector3Add(dest, Vector3Scale(dir, .75f)), (float)approach);
+        /* Center on the opening before crossing. Continue along its length. */
+        V threshold = Vector3Subtract(dest, Vector3Scale(dir, .38f));
+        if (approach < .30)
+            eye = Vector3Lerp(eye, threshold, (float)(approach / .30));
+        else
+            eye =
+                Vector3Lerp(threshold, Vector3Add(dest, Vector3Scale(dir, 3.55f)), (float)((approach - .30) / .70));
     }
     Matrix view = MatrixLookAt(eye, Vector3Add(eye, dir), v(0, 1, 0));
     float focal = fminf(width * .485f, height * .79f);

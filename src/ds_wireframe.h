@@ -20,15 +20,15 @@ void ds_resolve_2x(uint32_t *pixels, int width, int height);
 bool ds_toggle_illustrations(void);
 void ds_view_close(void);
 
-bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark,
+bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned facing, int x, int y, bool dark,
                         DsViewAnchors *anchors);
 
 /* A bearing is measured in clockwise quarter turns. Only visible doors have a bearing. */
 int ds_door_bearing(const DsWorld *world, unsigned exit_id);
-bool ds_wireframe_walk(HDC target, RECT area, const DsWorld *world, double bearing, int step, bool dark,
+bool ds_wireframe_walk(HDC target, RECT area, const DsWorld *world, double bearing, int x, int y, bool dark,
                        unsigned exit_id, double approach);
 
 /* Paint the current view with no mutation of world or simulation RNG. */
-bool ds_wireframe_draw(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark);
+bool ds_wireframe_draw(HDC target, RECT area, const DsWorld *world, unsigned facing, int x, int y, bool dark);
 
 #endif

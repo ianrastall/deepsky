@@ -195,11 +195,18 @@ static void add_hit(DsHudApp *app, int l, int t, int r, int b, uint8_t kind, uin
  * Live Actions Bound to DsWorld
  * ========================================================================= */
 
-enum { WALK_TIMER = 1, APPROACH_MS = 680 };
+enum { WALK_TIMER = 1, APPROACH_MS = 950 };
+static const int grid_dx[] = {0, 1, 0, -1}, grid_dy[] = {-1, 0, 1, 0};
+
+static bool on_room_grid(const DsSpaceRec *room, int x, int y) {
+    return x >= -(room->width/2) && x <= (room->width-1)/2 &&
+           y >= -(room->depth/2) && y <= (room->depth-1)/2;
+}
 
 static void follow_party(DsHudApp *app) {
     app->browsing = false;
     app->pos_x = app->pos_y = 0;
+    app->hall_step = 0;
     app->hit_count = 0;
     if (app->world.vm.actor_count > DS_PARTY_SIZE) {
         app->expanded = false;
@@ -208,17 +215,38 @@ static void follow_party(DsHudApp *app) {
     }
 }
 
+static bool local_hallway(const DsWorld *w, const DsExitView *exit) {
+    return w->cur_level && exit->to_body_id == DS_NONE_U16 && exit->to_site == w->cur_site->site_id &&
+           exit->to_level == w->cur_level->level_id && exit->way < 4;
+}
+
 static void arrive(DsHudApp *app, uint32_t idx) {
+    const DsWorld *w = &app->world;
+    bool hallway = local_hallway(w, &w->exits[idx]);
     if (ds_party_journey(&app->world, DS_ROUTE, idx, app->banner_note, sizeof(app->banner_note))) {
         follow_party(app);
+        if (hallway) {
+            int bearing = app->facing & 3;
+            int x = -grid_dx[bearing], y = -grid_dy[bearing];
+            while (on_room_grid(w->cur_space,x,y)) {
+                app->pos_x = (int8_t)x;
+                app->pos_y = (int8_t)y;
+                x -= grid_dx[bearing];
+                y -= grid_dy[bearing];
+            }
+        }
     }
+}
+
+static uint32_t approach_duration(const DsWalk *walk) {
+    return (uint32_t)(APPROACH_MS * (1 - walk->approach_start));
 }
 
 static void advance_walk(DsHudApp *app, uint64_t now) {
     DsWalk *walk = &app->walk;
     if (!walk->active) return;
     uint64_t elapsed = now - walk->start;
-    if (elapsed < walk->turn_ms + APPROACH_MS) {
+    if (elapsed < walk->turn_ms + approach_duration(walk)) {
         walk->elapsed = (uint32_t)elapsed;
         return;
     }
@@ -255,6 +283,55 @@ static void travel(DsHudApp *app, uint32_t idx) {
 
 static double ease(double t) { return t * t * (3 - 2 * t); }
 
+static int hallway_ahead(const DsHudApp *app) {
+    const DsWorld *w = &app->world;
+    int chosen = -1;
+    for (unsigned i = 0; i < w->exit_count; ++i) {
+        const DsExitView *exit = &w->exits[i];
+        if (!local_hallway(w,exit) || exit->way != app->facing || exit->state == 1 || exit->state == 2) continue;
+        if (chosen >= 0) return -1;
+        chosen = (int)i;
+    }
+    return chosen;
+}
+
+static void take_step(DsHudApp *app, bool forward) {
+    if (app->hall_step) {
+        if (!forward) {
+            --app->hall_step;
+            return;
+        }
+        unsigned squares = app->world.exits[app->hall_exit].squares;
+        if (app->hall_step + 1u < squares) {
+            ++app->hall_step;
+            return;
+        }
+        double approach = (double)app->hall_step / squares;
+        app->hall_step = 0;
+        travel(app,app->hall_exit);
+        if (app->walk.active) app->walk.approach_start = approach;
+        return;
+    }
+    int bearing = app->facing & 3, sign = forward ? 1 : -1;
+    int x = app->pos_x + sign*grid_dx[bearing], y = app->pos_y + sign*grid_dy[bearing];
+    app->left_tab = DS_LTAB_VIEW;
+    if (on_room_grid(app->world.cur_space,x,y)) {
+        app->pos_x = (int8_t)x;
+        app->pos_y = (int8_t)y;
+    } else if (forward) {
+        int exit = hallway_ahead(app);
+        if (exit >= 0) {
+            if (app->world.exits[exit].squares<=1) travel(app,(unsigned)exit);
+            else {
+                app->hall_exit=(uint8_t)exit;
+                app->hall_step=1;
+                app->hit_count=0;
+            }
+        }
+        else snprintf(app->banner_note,sizeof(app->banner_note),"No open hallway ahead. See Ways for other routes.");
+    }
+}
+
 static bool draw_walk(HDC dc, RECT area, const DsHudApp *app, bool dark) {
     const DsWalk *walk = &app->walk;
     double bearing = app->facing, approach = 0;
@@ -262,9 +339,10 @@ static bool draw_walk(HDC dc, RECT area, const DsHudApp *app, bool dark) {
         bearing += walk->quarters * ease((double)walk->elapsed / walk->turn_ms);
     else {
         bearing += walk->quarters;
-        approach = ease((double)(walk->elapsed - walk->turn_ms) / APPROACH_MS);
+        approach = walk->approach_start +
+            (1-walk->approach_start)*ease((double)(walk->elapsed - walk->turn_ms) / approach_duration(walk));
     }
-    return ds_wireframe_walk(dc, area, &app->world, bearing, app->pos_y, dark, walk->exit_id, approach);
+    return ds_wireframe_walk(dc, area, &app->world, bearing, app->pos_x, app->pos_y, dark, walk->exit_id, approach);
 }
 
 static void travel_to_port(DsHudApp *app) {
@@ -391,7 +469,11 @@ static void draw_view(DsHudApp *app, const DsGfx *g, int l, int t, int r, int b)
     if (app->walk.active) {
         app->walk.viewport = (DsHitRect){l, t, r, area.bottom};
         draw_walk(g->dc, area, app, g->dark_mode);
-    } else if (!ds_wireframe_scene(g->dc, area, &app->world, app->facing, app->pos_y, g->dark_mode,
+    } else if (app->hall_step) {
+        double progress=(double)app->hall_step/app->world.exits[app->hall_exit].squares;
+        ds_wireframe_walk(g->dc,area,&app->world,app->facing,app->pos_x,app->pos_y,g->dark_mode,
+                          app->hall_exit,progress);
+    } else if (!ds_wireframe_scene(g->dc, area, &app->world, app->facing, app->pos_x, app->pos_y, g->dark_mode,
                             marked ? &anchors : NULL)) {
         draw_rect(g->dc, l, t, r, area.bottom, th->bg_alt);
     } else if (marked) {
@@ -408,10 +490,21 @@ static void draw_view(DsHudApp *app, const DsGfx *g, int l, int t, int r, int b)
     draw_text_u8(g->dc, g->f_caps, th->accent, left, area.bottom, right, b, DT_SINGLELINE | DT_RIGHT | DT_VCENTER,
                  toggle);
     char line[164];
-    snprintf(line, sizeof(line), "%s   ·   %u ways      ← →  Turn      ↑ ↓  Step      F8  View", g_way_names[app->facing & 3u],
-             app->world.exit_count);
-    if (measure_text_w(g->dc, g->f_caps, line) > left - l - sc(g, 16))
-        snprintf(line, sizeof(line), "%s   ← → Turn   ↑ ↓ Step", g_way_names[app->facing & 3u]);
+    unsigned bearing = app->facing & 3;
+    int passage = on_room_grid(app->world.cur_space, app->pos_x + grid_dx[bearing],
+                               app->pos_y + grid_dy[bearing]) ? -1 : hallway_ahead(app);
+    if (app->hall_step) {
+        const DsExitView *exit=&app->world.exits[app->hall_exit];
+        snprintf(line,sizeof(line),"Hallway %u / %u   ·   ↑ Forward   ↓ Back",app->hall_step,exit->squares);
+    } else if (!app->walk.active && passage >= 0) {
+        snprintf(line, sizeof(line), "%s   ·   ↑ through to %s", g_way_names[bearing],
+                 app->world.exits[passage].dest_label);
+    } else {
+        snprintf(line, sizeof(line), "%s   ·   %u ways      ← →  Turn      ↑ ↓  Step      F8  View",
+                 g_way_names[bearing], app->world.exit_count);
+        if (measure_text_w(g->dc, g->f_caps, line) > left - l - sc(g, 16))
+            snprintf(line, sizeof(line), "%s   ← → Turn   ↑ ↓ Step", g_way_names[bearing]);
+    }
     draw_text_u8(g->dc, g->f_caps, th->ink, l + sc(g, 8), area.bottom, left - sc(g, 8), b,
                  DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS, line);
     add_hit(app, l, t, r, b, DS_HIT_EXPAND, 0, 0);
@@ -479,7 +572,7 @@ static void draw_bearings(DsHudApp *app, const DsGfx *g, int left, int top, int 
         uint8_t f = (uint8_t)((app->facing+3-i)&3);
         int x = left + i*(width+gap), y=top;
         RECT area = {x,y,x+width,y+height};
-        ds_wireframe_draw(g->dc,area,&app->world,f,app->pos_y,g->dark_mode);
+        ds_wireframe_draw(g->dc,area,&app->world,f,app->pos_x,app->pos_y,g->dark_mode);
         draw_frame(g->dc,x,y,x+width,y+height,g->th->border,1);
         char caption[48];
         snprintf(caption,sizeof(caption),"%s   /   %s",relative[i],g_way_names[f]);
@@ -1411,7 +1504,7 @@ static const DsHitRect *hit_at(const DsHudApp *app, int x, int y) {
 }
 
 static void handle_click(DsHudApp *app, int x, int y) {
-    if (app->walk.active) return;
+    if (app->walk.active || app->hall_step) return;
     app->focus_kind = DS_HIT_NONE;
     const DsHitRect *h = hit_at(app,x,y);
     if (app->pending) {
@@ -1633,6 +1726,15 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, NULL, FALSE);
                 if (wp == VK_ESCAPE) return 0;
             }
+            if (app->hall_step) {
+                if (!(lp & (1L << 30))) {
+                    if (wp == VK_UP || wp == VK_DOWN) take_step(app,wp == VK_UP);
+                    else if (wp == VK_ESCAPE) app->hall_step=0;
+                    start_walk_timer(hwnd,app);
+                    InvalidateRect(hwnd,NULL,FALSE);
+                }
+                return 0;
+            }
             app->hover_kind = DS_HIT_NONE;
             if (wp == VK_PRIOR || wp == VK_NEXT) {
                 scroll_rows(app,wp == VK_PRIOR ? -3 : 3);
@@ -1741,8 +1843,11 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     uint8_t rs = app->rail_sec[app->right_page] % 6u;
                     app->sub_filter[app->right_page][rs] = (uint8_t)((app->sub_filter[app->right_page][rs] + 1u) % 4u); break;
                 }
-                case VK_UP:    if (app->pos_y > -2) app->pos_y--; app->left_tab = DS_LTAB_VIEW; break;
-                case VK_DOWN:  if (app->pos_y <  4) app->pos_y++; app->left_tab = DS_LTAB_VIEW; break;
+                case VK_UP:
+                case VK_DOWN:
+                    if (!(lp & (1L << 30))) take_step(app, wp == VK_UP);
+                    start_walk_timer(hwnd,app);
+                    break;
                 case VK_LEFT:  app->facing = (uint8_t)((app->facing + 3u) & 3u); app->left_tab = DS_LTAB_VIEW; break;
                 case VK_RIGHT: app->facing = (uint8_t)((app->facing + 1u) & 3u); app->left_tab = DS_LTAB_VIEW; break;
                 default: break;
@@ -1778,6 +1883,9 @@ int ds_hud_run(const char *sys_dir, uint16_t system_id) {
     }
 
     st->app.zoom_tier = 6u;
+    st->app.facing &= 3u;
+    if (!on_room_grid(st->app.world.cur_space,st->app.pos_x,st->app.pos_y))
+        st->app.pos_x = st->app.pos_y = 0;
     st->app.left_tab = DS_LTAB_VIEW;
     st->app.right_page = DS_RPAGE_MAP;
     welcome(&st->app);

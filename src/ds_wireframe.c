@@ -964,12 +964,12 @@ void ds_view_close(void) {
     classic = false;
 }
 
-static bool render_scene(HDC target, RECT area, const DsWorld *world, double bearing, int step, bool dark,
+static bool render_scene(HDC target, RECT area, const DsWorld *world, double bearing, int grid_x, int grid_y, bool dark,
                          DsViewAnchors *anchors, unsigned exit_id, double approach) {
     if (anchors) *anchors = (DsViewAnchors){0};
     int width = area.right - area.left, height = area.bottom - area.top;
     if (!world || !world->cur_space || width < 4 || height < 4) return false;
-    if (!classic && ds_room3d_draw(target,area,world,bearing,step,dark,anchors,exit_id,approach)) return true;
+    if (!classic && ds_room3d_draw(target,area,world,bearing,grid_x,grid_y,dark,anchors,exit_id,approach)) return true;
     bool moving = exit_id < world->exit_count;
     int factor = (int64_t)width * height <= (moving ? 400000 : 2400000) ? 2 : 1;
     int w = width * factor, h = height * factor;
@@ -998,7 +998,7 @@ static bool render_scene(HDC target, RECT area, const DsWorld *world, double bea
     p->scale = fmin(w / 850.0, h / 505.0);
     p->half_w = w * .51 / p->scale;
     p->half_h = h * .51 / p->scale;
-    p->step = fmax(-2, fmin(4, step)) * .068;
+    p->step = (grid_y*cos(bearing*PI/2) - grid_x*sin(bearing*PI/2)) * .16;
     p->metal = world->cur_space->tech_tier >= 5;
     double base = floor(bearing);
     unsigned facing = (unsigned)((int)base + 4) & 3u;
@@ -1090,16 +1090,16 @@ done:
     return ok;
 }
 
-bool ds_wireframe_walk(HDC target, RECT area, const DsWorld *world, double bearing, int step, bool dark,
+bool ds_wireframe_walk(HDC target, RECT area, const DsWorld *world, double bearing, int x, int y, bool dark,
                        unsigned exit_id, double approach) {
-    return render_scene(target, area, world, bearing, step, dark, NULL, exit_id, approach);
+    return render_scene(target, area, world, bearing, x,y, dark, NULL, exit_id, approach);
 }
 
-bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark,
+bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned facing, int x, int y, bool dark,
                         DsViewAnchors *anchors) {
-    return render_scene(target, area, world, facing & 3u, step, dark, anchors, UINT_MAX, 0);
+    return render_scene(target, area, world, facing & 3u, x,y, dark, anchors, UINT_MAX, 0);
 }
 
-bool ds_wireframe_draw(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark) {
-    return ds_wireframe_scene(target, area, world, facing, step, dark, NULL);
+bool ds_wireframe_draw(HDC target, RECT area, const DsWorld *world, unsigned facing, int x, int y, bool dark) {
+    return ds_wireframe_scene(target, area, world, facing, x,y, dark, NULL);
 }

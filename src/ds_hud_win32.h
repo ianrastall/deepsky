@@ -55,6 +55,7 @@ typedef struct {
     int      quarters;
     uint8_t  exit_id;
     bool     active;
+    double   approach_start;
     DsHitRect viewport;
 } DsWalk;
 
@@ -74,6 +75,7 @@ typedef struct {
 
     int8_t     pos_x, pos_y;
     uint8_t    facing;
+    uint8_t    hall_exit, hall_step; /* A nonzero step is an in-progress hallway crossing. */
     bool       expanded;
     uint8_t    hover_kind, hover_param;
     uint8_t    focus_kind, focus_param;

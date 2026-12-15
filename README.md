@@ -58,7 +58,7 @@ Choose a doorway and the camera takes the shortest turn toward it, then moves do
 | Control | Action |
 | --- | --- |
 | **V**, **←** / **→** | Open View or turn a quarter turn. |
-| **↑** / **↓** | Step the camera within the room. Use an exit to travel. |
+| **↑** / **↓** | Move one square forward or back, including through an open hallway ahead. While in a hallway, **Esc** returns to the room you left. Stairs, roads and flights use the route controls. |
 | **Space** or click an unmarked area | Expand the drawing for a clear view without markers. **Esc** returns to the panels. |
 | **M** | Return to the party's floor. Click a floor or room to inspect it, or a preview to turn. Select **SOLIS** in the location trail for orbital routes. |
 | **W**, **1–4**, **5–9** and **0** | Show all exits, choose an action, or take one of the first six routes. The top row and numeric keypad with Num Lock on both work. |

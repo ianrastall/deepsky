@@ -177,8 +177,15 @@ static void floorplan(void) {
         }
         scene.wall = 0;
     } else {
-        for (float i = -x; i < x; i += .85f) line(FAINT, i, .002f, -z, i, .002f, z);
-        for (float i = -z; i < z; i += .85f) line(FAINT, -x, .002f, i, x, .002f, i);
+        unsigned columns = scene.w->cur_space->width * 3u, rows = scene.w->cur_space->depth * 3u;
+        for (unsigned i = 1; i < columns; ++i) {
+            float side = -x + 2 * x * i / columns;
+            line(i % 3 ? FAINT : LINE, side, .004f, -z, side, .004f, z);
+        }
+        for (unsigned i = 1; i < rows; ++i) {
+            float side = -z + 2 * z * i / rows;
+            line(i % 3 ? FAINT : LINE, -x, .004f, side, x, .004f, side);
+        }
         for (int j = 0; j < 4; ++j) {
             scene.wall = j;
             float w = (j & 1) ? z : x, d = (j & 1) ? x : z;
