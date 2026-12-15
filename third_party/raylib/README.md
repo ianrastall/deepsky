@@ -1,0 +1,1 @@
+The unmodified `rlgl.h` and `raymath.h` are from [raylib 6.2](https://github.com/raysan5/raylib/tree/02566453880e06bec97f5b8160fa6fe1e98397ca). See [LICENSE](LICENSE). DeepSky compiles the OpenGL 1.1 backend and the math routines into its Windows executable.

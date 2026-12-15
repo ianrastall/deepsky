@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "ds_wireframe.h"
+#include "ds_room3d.h"
 #include <math.h>
 #include <stdlib.h>
 
@@ -934,7 +935,7 @@ static void landscape(Plate *p, unsigned water_level) {
 
 /* Average each 2x2 block in place. Some display drivers simply drop thin
  * strokes when StretchBlt downsamples a compatible bitmap. */
-static void resolve_2x(uint32_t *pixels, int width, int height) {
+void ds_resolve_2x(uint32_t *pixels, int width, int height) {
     for (int y = 0; y < height; ++y) {
         const uint32_t *a = pixels + y * 4 * width, *b = a + 2 * width;
         for (int x = 0; x < width; ++x, a += 2, b += 2) {
@@ -951,11 +952,24 @@ static void elevation(Plate p, const DsWorld *world, unsigned face, DsViewAnchor
     else landscape(&p, world->vm.space_ch[DS_SPCH_WATER]);
 }
 
+static bool classic;
+
+bool ds_toggle_illustrations(void) {
+    classic = !classic;
+    return classic;
+}
+
+void ds_view_close(void) {
+    ds_room3d_close();
+    classic = false;
+}
+
 static bool render_scene(HDC target, RECT area, const DsWorld *world, double bearing, int step, bool dark,
                          DsViewAnchors *anchors, unsigned exit_id, double approach) {
     if (anchors) *anchors = (DsViewAnchors){0};
     int width = area.right - area.left, height = area.bottom - area.top;
     if (!world || !world->cur_space || width < 4 || height < 4) return false;
+    if (!classic && ds_room3d_draw(target,area,world,bearing,step,dark,anchors,exit_id,approach)) return true;
     bool moving = exit_id < world->exit_count;
     int factor = (int64_t)width * height <= (moving ? 400000 : 2400000) ? 2 : 1;
     int w = width * factor, h = height * factor;
@@ -1059,7 +1073,7 @@ static bool render_scene(HDC target, RECT area, const DsWorld *world, double bea
         }
     }
     GdiFlush();
-    if (factor == 2) resolve_2x(pixels, width, height);
+    if (factor == 2) ds_resolve_2x(pixels, width, height);
     info.bmiHeader.biWidth = width;
     info.bmiHeader.biHeight = -height;
     ok = SetDIBitsToDevice(target, area.left, area.top, (DWORD)width, (DWORD)height, 0, 0, 0, (UINT)height, pixels,

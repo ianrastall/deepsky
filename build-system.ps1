@@ -151,6 +151,7 @@ try {
     $hudSrc = @(
         (Join-Path $SrcDir "ds_hud_win32.c"),
         (Join-Path $SrcDir "ds_wireframe.c"),
+        (Join-Path $SrcDir "ds_room3d.c"),
         (Join-Path $SrcDir "ds_world.c"),
         (Join-Path $SrcDir "ds_party.c"),
         (Join-Path $SrcDir "ds_routes.c"),
@@ -160,7 +161,7 @@ try {
         (Join-Path $SrcDir "coursetome_seed.c")
     )
     & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /MT /DDS_BIN_WITH_SEED /DDS_HUD_MAIN /DDS_EMBEDDED_SYSTEM_ID=$SystemId `
-        @hudSrc DeepSky.res user32.lib gdi32.lib /Fe:DeepSky.exe
+        @hudSrc DeepSky.res user32.lib gdi32.lib opengl32.lib /Fe:DeepSky.exe
     if ($LASTEXITCODE) { throw 'DeepSky.exe build failed' }
 } finally {
     Pop-Location

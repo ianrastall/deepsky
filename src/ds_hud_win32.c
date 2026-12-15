@@ -43,14 +43,14 @@ typedef struct {
 
 static const DsTheme g_theme_parchment = {
     RGB(250, 246, 238), /* bg */
-    RGB(253, 250, 244), /* bg_alt (map/wireframe canvas) */
+    DS_PAPER_DAY, /* bg_alt (map/wireframe canvas) */
     RGB(243, 235, 220), /* ribbon */
     RGB(238, 228, 210), /* tab_act */
     RGB(246, 241, 231), /* row_alt */
     RGB(242, 235, 221), /* callout */
     RGB(212, 198, 174), /* border */
     RGB(142,  58,  41), /* accent */
-    RGB( 44,  34,  26), /* ink */
+    DS_INK_DAY,
     RGB( 91,  78,  65), /* muted */
     RGB( 46, 108,  70), /* ok */
     RGB( 72, 118, 134), /* water */
@@ -59,14 +59,14 @@ static const DsTheme g_theme_parchment = {
 
 static const DsTheme g_theme_dark = {
     RGB( 18,  24,  32), /* bg */
-    RGB( 25,  34,  45), /* bg_alt */
+    DS_PAPER_NIGHT, /* bg_alt */
     RGB( 33,  44,  56), /* ribbon */
     RGB( 69,  52,  48), /* tab_act */
     RGB( 47,  60,  75), /* row_alt */
     RGB( 48,  44,  46), /* callout */
     RGB(100, 119, 137), /* border */
     RGB(255, 162, 117), /* accent */
-    RGB(250, 246, 234), /* ink */
+    DS_INK_NIGHT,
     RGB(205, 216, 226), /* muted */
     RGB(132, 226, 162), /* ok */
     RGB(140, 212, 242), /* water */
@@ -408,7 +408,7 @@ static void draw_view(DsHudApp *app, const DsGfx *g, int l, int t, int r, int b)
     draw_text_u8(g->dc, g->f_caps, th->accent, left, area.bottom, right, b, DT_SINGLELINE | DT_RIGHT | DT_VCENTER,
                  toggle);
     char line[164];
-    snprintf(line, sizeof(line), "%s   ·   %u ways      ← →  Turn      ↑ ↓  Step", g_way_names[app->facing & 3u],
+    snprintf(line, sizeof(line), "%s   ·   %u ways      ← →  Turn      ↑ ↓  Step      F8  View", g_way_names[app->facing & 3u],
              app->world.exit_count);
     if (measure_text_w(g->dc, g->f_caps, line) > left - l - sc(g, 16))
         snprintf(line, sizeof(line), "%s   ← → Turn   ↑ ↓ Step", g_way_names[app->facing & 3u]);
@@ -1644,6 +1644,16 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 wp == VK_OEM_4 || wp == VK_OEM_6 || wp == VK_OEM_COMMA || wp == VK_OEM_PERIOD || ctrl)
                 app->scroll = 0;
             if (wp == VK_F11) { toggle_fullscreen(hwnd, st); return 0; }
+            if (wp == VK_F8) {
+                if (!(lp & (1L << 30))) {
+                    bool classic = ds_toggle_illustrations();
+                    snprintf(app->banner_note, sizeof(app->banner_note), "%s   ·   F8 switches views",
+                             classic ? "Classic illustrations" : "3D wireframes");
+                    app->hit_count = 0;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+                return 0;
+            }
             if (wp == VK_F9)  {
                 st->gfx.dark_mode = !st->gfx.dark_mode;
                 st->gfx.th = st->gfx.dark_mode ? &g_theme_dark : &g_theme_parchment;
@@ -1741,6 +1751,7 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_DESTROY:
+            ds_view_close();
             if (st) { gfx_free_fonts(&st->gfx); ds_world_close(&st->app.world); }
             PostQuitMessage(0);
             return 0;

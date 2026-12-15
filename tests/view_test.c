@@ -2,6 +2,7 @@
 /* Compile the HUD here to exercise its private paint and hit-testing functions
  * without creating a desktop window or exporting a test-only public API. */
 #include "ds_hud_win32.c"
+#include "ds_room3d.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -61,6 +62,24 @@ static uint64_t render(const char *path, int width, int height, unsigned face, i
     DeleteObject(bmp);
     DeleteDC(dc);
     return result;
+}
+
+static void test_raylib(const DsWorld *world) {
+    HDC screen = GetDC(NULL), dc = CreateCompatibleDC(screen);
+    HBITMAP image = CreateCompatibleBitmap(screen,640,360);
+    assert(screen && dc && image);
+    HGDIOBJ old = SelectObject(dc,image);
+    RECT view={0,0,640,360};
+    DsViewAnchors anchors;
+    assert(ds_room3d_draw(dc,view,world,1,0,false,&anchors,UINT_MAX,0));
+    assert(anchors.exits[0].x>0 && anchors.exits[0].y>0);
+    int x=anchors.exits[0].x,y=anchors.exits[0].y;
+    assert(ds_room3d_draw(dc,view,world,1,0,true,&anchors,UINT_MAX,0));
+    assert(anchors.exits[0].x==x && anchors.exits[0].y==y);
+    SelectObject(dc,old);
+    DeleteObject(image);
+    DeleteDC(dc);
+    ReleaseDC(NULL,screen);
 }
 
 static void click_target(uint8_t kind, unsigned param) {
@@ -290,6 +309,10 @@ static void test_window_keys(void) {
     HWND hwnd = CreateWindowW(wc.lpszClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 1120, 680,
                               NULL, NULL, wc.hInstance, &st);
     assert(hwnd);
+    SendMessageW(hwnd, WM_KEYDOWN, VK_F8, 0);
+    assert(strstr(app->banner_note,"Classic illustrations"));
+    SendMessageW(hwnd, WM_KEYDOWN, VK_F8, 0);
+    assert(strstr(app->banner_note,"3D wireframes"));
     SendMessageW(hwnd, WM_KEYDOWN, VK_SPACE, 0);
     assert(app->expanded);
     SendMessageW(hwnd, WM_KEYDOWN, VK_TAB, 0);
@@ -332,9 +355,9 @@ int main(int argc, char **argv) {
     bool save = argc == 2 && !strcmp(argv[1], "-plates");
     assert(ds_world_open(w, save ? "." : "test world", save ? 1 : 7, NULL, NULL, NULL, NULL));
     assert(ds_world_enter(w, 0, 0, 0, 0));
+    test_raylib(w);
     uint64_t rng = w->vm.rng_state;
     uint64_t hub = render(save ? "hub.bmp" : NULL, 1080, 566, 0, 0, false);
-    DWORD objects = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     assert(hub == render(NULL, 1080, 566, 0, 0, false));
     assert(hub != render(save ? "east.bmp" : NULL, 1080, 566, 1, 0, false));
     assert(hub != render(NULL, 1080, 566, 0, -2, false));
@@ -363,11 +386,14 @@ int main(int argc, char **argv) {
     render(save ? "stairs.bmp" : NULL, 720, 320, 0, 0, false);
     assert(ds_world_enter(w, 0, 561, 0, 0));
     render(save ? "sea.bmp" : NULL, 1080, 566, 0, 0, false);
-    assert(ds_world_enter(w, 1, 0, 0, 7));
+    assert(ds_world_enter(w, 1, 0, 0, 6));
     render(save ? "books.bmp" : NULL, 720, 320, 2, 0, true);
     for (int i = 0; i < 18; ++i) render(NULL, 340, 133, (unsigned)i % 4, i % 7 - 2, i % 2 != 0);
     assert(rng == w->vm.rng_state);
-    assert(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) == objects);
+    /* The driver may allocate drawing surfaces lazily during the first resize. */
+    DWORD objects = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (int i=0;i<8;++i) render(NULL,340,133,i%4,0,false);
+    assert(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==objects);
     assert(ds_world_enter(w, 0, 0, 0, 0));
     /* Warm up the Win32 text renderer before measuring repeated HUD paints. */
     render(NULL, 1360, 822, 4, 0, false);
