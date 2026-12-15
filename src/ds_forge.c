@@ -2,7 +2,7 @@
  *
  * Build deepsky-forge.exe (MSVC Win11 x64):
  *   cl /nologo /std:c17 /W4 /WX /O2 /DDS_BIN_WITH_SEED ^
- *      ds_forge.c ds_bin.c ds_datalog.c coursetome_seed.c ^
+ *      ds_forge.c ds_routes.c ds_bin.c ds_datalog.c coursetome_seed.c ^
  *      /Fe:deepsky-forge.exe
  *
  * Subcommands:
@@ -20,6 +20,7 @@
 #include "deepsky_v3.h"
 #include "ds_bin.h"
 #include "ds_datalog.h"
+#include "ds_routes.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -669,7 +670,7 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
                                 spc.grid_y       = (int8_t)(sp_i / 5u);
                                 spc.width        = (sp_i == 0u) ? 5u : 3u;
                                 spc.depth        = (sp_i == 0u) ? 5u : 3u;
-                                spc.space_kind   = (sp_i == 0u) ? 0u : (uint8_t)(1u + (sp_i % 6u));
+                                spc.space_kind   = (sp_i == 0u) ? DS_SPACE_HUB : (uint8_t)(1u + (sp_i % 6u));
                                 spc.district_idx = (sp_i == 0u) ? 0xFFu : (uint8_t)((sp_i - 1u) % 6u);
                                 spc.tech_tier    = dom_tech;
                                 spc.ch[DS_SPCH_WATER]     = (dom.domain_kind == 2u || dom.stratum_z == -3) ? 55u : 0u;
@@ -808,7 +809,7 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
         VecDomain_push(&domains, &dom);
     }
 
-    /* Emit orbital launch crossings from Site 0 to every neighbor body in contract ORBT */
+    /* Launch from the primary hub named by the contract. */
     for (uint32_t i = 0u; i < ocnt; ++i) {
         uint16_t dest = DS_NONE_U16;
         if (oe[i].from_body == body.body_id) dest = oe[i].to_body;
@@ -817,7 +818,7 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
             DsLinkRec olk;
             memset(&olk, 0, sizeof(olk));
             olk.link_id    = links.count;
-            olk.from_site  = 0u;
+            olk.from_site  = body.primary_hub_site;
             olk.to_site    = 0u;
             olk.to_body_id = dest;
             olk.way        = 6u; /* Crossing */
@@ -923,6 +924,21 @@ static int cmd_verify_system(const char *dir, uint16_t system_id) {
             free(locked);
             ds_bin_close(&pbin);
             return 1;
+        }
+        if (i == 0) {
+            DsPortRoutes routes;
+            bool valid = ds_home_routes(&bfile, bm, bcnt, oe, ocnt, NULL, 0, &routes);
+            free(routes.ticks);
+            if (!valid || !routes.launch || !routes.hubs || routes.reachable != routes.locations) {
+                fprintf(stderr, "verify-system: Homeworld needs a usable launch and a route from every location (%u/%u)\n",
+                        routes.reachable, routes.locations);
+                ds_bin_close(&bfile);
+                free(locked);
+                ds_bin_close(&pbin);
+                return 1;
+            }
+            printf("Homeworld: %u starting hubs, %u locations with routes to the spaceport.\n",
+                   routes.hubs, routes.reachable);
         }
         locked[i].expected_hash32 = (uint32_t)(bfile.header->content_hash & 0xFFFFFFFFULL);
         total_planet_bytes += bfile.header->total_bytes;

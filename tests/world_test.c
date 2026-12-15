@@ -2,6 +2,8 @@
 #include "ds_world.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #ifdef NDEBUG
 #error These tests require assertions enabled.
 #endif
@@ -61,6 +63,14 @@ static void test_vm(void) {
     DsEffectOp link = { DS_OP_SET_LINK_STATE, DS_TGT_SPACE, 0, 1, 0, 0, 0 };
     assert(ds_vm_exec(&w.vm, &ctx, &link, 1));
     assert(ds_world_link_state(&w, &w.planet.links[0]) == 1);
+    /* This passage is the only return from room 1. A cached route must
+     * become unavailable when the VM closes it. */
+    assert(ds_world_enter(&w, 0, 0, 0, 1));
+    ticks = w.vm.world_ticks;
+    assert(ds_world_port_ticks(&w) == UINT32_MAX);
+    assert(!ds_world_travel_to_port(&w, msg, sizeof(msg)));
+    assert(w.vm.world_ticks == ticks && w.cur_space->space_id == 1);
+    assert(ds_world_enter(&w, 0, 0, 0, 0));
 }
 
 static void test_lock(void) {
@@ -117,6 +127,97 @@ static void test_index(void) {
     assert(ds_world_enter(&w, 0, 0, 0, 0));
 }
 
+static void test_starts(void) {
+    uint32_t first = 0;
+    bool varied = false;
+    for (unsigned i=0; i<12; ++i) {
+        assert(ds_world_open(&w, "test world", 7, NULL, NULL, NULL, NULL));
+        assert(!w.has_delta_file && w.planet.body_id == 0 && w.cur_level && w.cur_site->level_count);
+        assert(!w.cur_space->space_id && !w.cur_space->level_id && w.cur_space->space_kind == DS_SPACE_HUB);
+        assert(w.exit_count && w.planet.routes.hubs == 384 && w.planet.routes.launch);
+        assert(w.vm.world_ticks == 1 && w.vm.vessel.fuel == DS_START_FUEL);
+        assert(ds_world_port_ticks(&w) != UINT32_MAX);
+        if (i == 0) first = w.cur_site->site_id;
+        else if (first != w.cur_site->site_id) varied = true;
+        if (i < 11) ds_world_close(&w);
+    }
+    assert(varied);
+}
+
+/* Independent of the graph builder, each non-port location must expose
+ * a playable exit that reduces its remaining travel time by the exact cost. */
+static void check_way_home(void) {
+    uint32_t cost = ds_world_port_ticks(&w);
+    assert(cost != UINT32_MAX);
+    if (ds_world_at_port(&w)) {
+        assert(cost == 0);
+        return;
+    }
+    DsWorldCoord old = w.vm.party_coord;
+    for (uint32_t i=0; i<w.exit_count; ++i) {
+        DsExitView e = w.exits[i];
+        if (e.to_body_id != DS_NONE_U16 || e.state == 1 || e.state == 2) continue;
+        assert(ds_world_travel_exit(&w, i, msg, sizeof(msg)));
+        uint32_t next = ds_world_port_ticks(&w);
+        assert(ds_world_enter(&w, 0, old.site_id, old.level_id, old.space_id));
+        if (next < cost && cost-next == e.travel_ticks) return;
+    }
+    assert(0 && "No playable route toward the spaceport");
+}
+
+static void test_stranded_routes(void) {
+    /* Change a private copy of the quick world's links. The real file
+     * and its checked header and section directory remain untouched. */
+    DsBinFile copy = w.planet.bin;
+    uint8_t *bytes = malloc(copy.size);
+    assert(bytes);
+    memcpy(bytes, copy.base, copy.size);
+    copy.base = bytes;
+    uint32_t n;
+    DsLinkRec *links = (DsLinkRec *)ds_bin_section(&copy, DS_TAG_LINK, sizeof(DsLinkRec), &n);
+    assert(links && n && links[0].from_space == 0 && links[0].to_space == 1);
+    links[0].back_way = 0xff;
+    const DsSystemView *sys = &w.sys;
+    DsPortRoutes r;
+    assert(ds_home_routes(&copy, sys->bodies, sys->body_count, sys->orbits, sys->orbit_count, NULL, 0, &r));
+    assert(r.launch && r.reachable < r.locations && r.ticks[1] == UINT32_MAX);
+    free(r.ticks);
+    links[0] = w.planet.links[0];
+    for (uint32_t i=0;i<n;++i)
+        if (links[i].to_body_id != DS_NONE_U16) links[i].init_state = 2;
+    assert(ds_home_routes(&copy, sys->bodies, sys->body_count, sys->orbits, sys->orbit_count, NULL, 0, &r));
+    assert(!r.launch && r.reachable == r.locations);
+    free(r.ticks);
+    free(bytes);
+}
+
+static void test_routes(void) {
+    uint32_t checked = 0;
+    const DsPlanetView *p = &w.planet;
+    for (uint32_t i=0; i<p->site_count; ++i) {
+        const DsSiteRec *site = &p->sites[i];
+        uint16_t levels = site->level_count ? site->level_count : 1;
+        for (uint16_t j=0; j<levels; ++j) {
+            uint16_t count = site->level_count ? p->levels[site->first_level+j].space_count : 1;
+            for (uint16_t k=0; k<count; ++k) {
+                assert(ds_world_enter(&w, 0, i, j, k));
+                check_way_home();
+                ++checked;
+            }
+        }
+    }
+    assert(checked == 8832 && checked == p->routes.reachable);
+    assert(ds_world_enter(&w, 0, 20, 1, 3));
+    /* Three rooms, a stair, nineteen roads and one regional crossing. */
+    uint32_t cost = 3*2 + 3 + 19*4 + 6;
+    assert(ds_world_port_ticks(&w) == cost);
+    uint64_t before = w.vm.world_ticks;
+    assert(ds_world_travel_to_port(&w,msg,sizeof(msg)));
+    assert(ds_world_at_port(&w) && w.vm.world_ticks == before+cost && w.vm.vessel.fuel == DS_START_FUEL);
+    assert(!ds_world_travel_to_port(&w,msg,sizeof(msg)));
+    assert(w.vm.world_ticks == before+cost);
+}
+
 static void test_travel(void) {
     uint32_t exit_idx = 0;
     while (exit_idx < w.exit_count && w.exits[exit_idx].to_body_id != 1) ++exit_idx;
@@ -139,6 +240,7 @@ static void test_travel(void) {
     assert(rename("moon.bak", moon) == 0);
     assert(ds_world_travel_exit(&w, exit_idx, msg, sizeof(msg)));
     assert(w.planet.body_id == 1 && w.vm.vessel.fuel == fuel - 12 && w.vm.world_ticks == ticks + 2);
+    assert(!ds_world_travel_to_port(&w,msg,sizeof(msg)) && w.planet.body_id == 1);
     assert(!ds_world_lock_is_solved(&w, 0) && !ds_world_lock_attempts(&w, 0));
     assert(ds_world_link_state(&w, &w.planet.links[0]) == 0);
     w.vm.currency[0] = 3;
@@ -189,6 +291,7 @@ static void test_save(void) {
     int8_t x, y;
     assert(ds_world_open(&w, "test world", 7, &hero, &x, &y, &facing));
     assert(hero == 2 && x == -1 && y == 3 && facing == 1);
+    assert(w.cur_site->site_id == 1024 && w.cur_space->space_id == 2 && w.has_delta_file);
     assert(w.vm.space_ch[DS_SPCH_WATER] == 15 && ds_vm_rng_next(&w.vm) == next);
     assert(ds_world_lock_is_solved(&w, 0) && ds_world_lock_attempts(&w, 0) == 1);
     assert(ds_world_enter(&w, 1, 0, 0, 2));
@@ -221,7 +324,9 @@ static void test_save(void) {
 
 int main(void) {
     test_interlocks();
-    assert(ds_world_open(&w, "test world", 7, NULL, NULL, NULL, NULL));
+    test_starts();
+    test_stranded_routes();
+    test_routes();
     test_index();
     test_vm();
     test_lock();

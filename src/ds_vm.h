@@ -145,6 +145,7 @@ typedef struct {
     uint32_t         standing_count;
     DsLinkStateEntry links[DS_VM_MAX_LINKS];
     uint32_t         link_count;
+    uint32_t         link_revision; /* Invalidate cached travel times after a change. */
     DsMechStateEntry mech_states[DS_VM_MAX_MECHS];
     uint32_t         mech_state_count;
 

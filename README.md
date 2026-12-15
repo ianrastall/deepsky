@@ -22,6 +22,8 @@ Use `-SkipCompile` to reuse an existing forge executable. Available scales are `
 
 ## Exploring
 
+On a fresh journey, DeepSky chooses a ground-floor hub on Homeworld at random. Every site with a built level has an equal chance, including the launch port. The welcome message identifies your starting site. A saved journey resumes at its recorded location. To try another start without affecting an existing save, use a separate world directory as shown above.
+
 ![Hub Landing and the survey plan with three other directions](docs/survey.png)
 
 The game opens in **View** with the **Map** alongside it. The line art is drawn from the current location, facing, exits, and room conditions. Try turning at Hub Landing, operating a valve, or visiting a flooded room. Drawing a scene leaves the simulation's random sequence intact.
@@ -35,6 +37,7 @@ The copper buttons are actions. Teal buttons are routes and port services. A num
 | **Space** or click an unmarked area | Expand the drawing for a clear view without markers. **Esc** returns to the panels. |
 | **M** | Show the survey plan. Click a green room to travel or a preview to turn. Select **SOLIS** in the location trail for orbital routes. |
 | **W**, **1–8** | Show all exits or use the numbered actions and routes. |
+| **H** then **P** | On Homeworld, preview the trip to the spaceport, then travel there. You can also click **Spaceport** and **Travel to spaceport**. |
 | **H**, **F** | Check the hull and launch options or buy fuel at a port. |
 | **F1–F5**, **Ctrl+D** | Focus a party member or drop at a random site. |
 | **F9**, **F11**, **Ctrl +/−** | Switch theme, toggle fullscreen, or adjust interface scale. |
@@ -66,6 +69,10 @@ Each row of `styles` gives the light, wall panel, principal feature, four corner
 To add a fixed object, append its drawing records using the existing `BLOCK`, `ROUND`, `STROKE` and `PANEL` examples. Register the shape at the end of `props` to preserve existing IDs, use its index in a style, and recompile. The origin is the center of its base. Negative Y goes upward. Colors refer to palette entries shared between themes.
 
 ## Travel and fuel
+
+You can follow routes yourself or use the [spaceport option on the Hull page](docs/spaceport.png). It follows an open route with the fewest links and charges the sum of their travel times in one step. The trip takes no fuel. You arrive at the port and choose your flight separately.
+
+Room kind 0 marks a hub. Fresh starts use level 0, room 0 at sites with explicit rooms. Each build checks that every Homeworld room and outdoor site has a path back to the primary hub, following the permitted direction of each passage, stair, road and crossing. It also checks for a launch that the starting vessel can afford. The game updates its route information if links change during play.
 
 Each orbital route lists its fuel cost and duration separately. For example, Homeworld to Silt-Moon costs 12 fuel and takes 2 ticks. A failed launch consumes neither. Local travel uses no fuel.
 

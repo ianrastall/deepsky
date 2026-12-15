@@ -141,6 +141,7 @@ static void set_link_state(DsVmState *vm, uint32_t link_id, uint8_t state) {
     for (uint32_t i = 0; i < vm->link_count; ++i) {
         if (vm->links[i].body_id == vm->party_coord.body_id && vm->links[i].link_id == link_id) {
             vm->links[i].state = state;
+            ++vm->link_revision;
             return;
         }
     }
@@ -149,6 +150,7 @@ static void set_link_state(DsVmState *vm, uint32_t link_id, uint8_t state) {
         e->body_id = vm->party_coord.body_id;
         e->link_id = link_id;
         e->state = state;
+        ++vm->link_revision;
     }
 }
 

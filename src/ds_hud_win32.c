@@ -2,7 +2,7 @@
  *
  * Build full runnable executable (MSVC Win11 x64):
  *   cl /nologo /utf-8 /std:c17 /W4 /WX /O2 /DDS_BIN_WITH_SEED /DDS_HUD_MAIN ^
- *      src\ds_hud_win32.c src\ds_world.c src\ds_bin.c src\ds_vm.c ^
+ *      src\ds_hud_win32.c src\ds_world.c src\ds_routes.c src\ds_bin.c src\ds_vm.c ^
  *      src\ds_datalog.c src\coursetome_seed.c src\ds_wireframe.c ^
  *      user32.lib gdi32.lib /Fe:bin\deepsky.exe
  */
@@ -205,6 +205,20 @@ static void travel(DsHudApp *app, uint32_t idx) {
     if (ds_world_travel_exit(&app->world, idx, app->banner_note, sizeof(app->banner_note))) {
         reset_lock_ui(app);
         app->pos_x = app->pos_y = 0;
+        app->hit_count = 0;
+    }
+}
+
+static void travel_to_port(DsHudApp *app) {
+    if (app->lock_ui.active || app->world.planet.body_id != 0 || ds_world_at_port(&app->world)) return;
+    if (app->right_page != DS_RPAGE_HULL || app->expanded) {
+        app->expanded = false;
+        app->right_page = DS_RPAGE_HULL;
+        return;
+    }
+    if (ds_world_travel_to_port(&app->world, app->banner_note, sizeof(app->banner_note))) {
+        app->pos_x = app->pos_y = 0;
+        app->left_tab = DS_LTAB_VIEW;
         app->hit_count = 0;
     }
 }
@@ -594,6 +608,12 @@ static void draw_masthead(const DsGfx *g, const DsWorld *w, int width, int t, in
 
 static void welcome(DsHudApp *app) {
     const DsWorld *w = &app->world;
+    if (!w->has_delta_file && !ds_world_at_port(w)) {
+        snprintf(app->banner_note, sizeof(app->banner_note),
+                 "You arrive at %s, site %u. Explore here or press H for the spaceport.",
+                 w->lex_seg[5], w->cur_site->site_id);
+        return;
+    }
     snprintf(app->banner_note, sizeof(app->banner_note), "%s %s. Turn with ← → or %s.",
              w->has_delta_file ? "Back at" : "You arrive at", w->space_name,
              w->cur_level ? "click a scene number" : "choose a route below");
@@ -610,6 +630,8 @@ static void choice(DsHudApp *app, const DsGfx *g, int l, int t, int r, int b, ui
     char key[8];
     if (kind == DS_HIT_REFUEL)
         strcpy(key, "F");
+    else if (kind == DS_HIT_PORT)
+        strcpy(key, "P");
     else if (id >= 4)
         strcpy(key, "›");
     else
@@ -1270,6 +1292,20 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
                      DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, line);
         if (port) add_hit(app, cx, y, rr, y + rh, DS_HIT_REFUEL, 0, 0);
         y += rh + sc(g, 10);
+        if (w->planet.body_id == 0 && !port && !app->lock_ui.active) {
+            uint32_t cost = ds_world_port_ticks(w);
+            char place[64];
+            ds_world_site_label(w, w->sys.bodies[0].primary_hub_site, place, sizeof(place));
+            snprintf(line, sizeof(line), "%s spaceport", place);
+            draw_text_u8(dc, g->f_h2, th->ink, cx, y, rr, y+rh, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, line);
+            y += rh;
+            if (cost != UINT32_MAX) {
+                snprintf(line, sizeof(line), "%u ticks  ·  No fuel required", cost);
+                choice(app, g, cx, y, rr, y+rh*2, DS_HIT_PORT, 0, "Travel to spaceport", line);
+            } else {
+                draw_text_u8(dc, g->f_body, th->accent, cx, y, rr, y+rh, DT_SINGLELINE, "No open route to port.");
+            }
+        }
         int shown = 0;
         for (uint32_t i = 0; i < w->exit_count && y + rh < footer_y; ++i) {
             const DsExitView *ev = &w->exits[i];
@@ -1342,6 +1378,14 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
                  DT_CENTER | DT_VCENTER | DT_SINGLELINE, "RANDOM DROP");
     add_hit(app, btn_r - drop_w, fy0, btn_r, fy1, DS_HIT_RANDOM_BTN, 0u, 0u);
     btn_r -= drop_w + sc(g, 12);
+    if (w->planet.body_id == 0 && !ds_world_at_port(w) && !app->lock_ui.active) {
+        const char *label = "SPACEPORT  [H]";
+        int width = measure_text_w(dc, g->f_caps, label) + sc(g, 18);
+        draw_text_u8(dc, g->f_caps, choice_color(g, DS_HIT_PORT), btn_r-width, fy0, btn_r, fy1,
+                     DT_CENTER | DT_VCENTER | DT_SINGLELINE, label);
+        add_hit(app, btn_r-width, fy0, btn_r, fy1, DS_HIT_RIGHT_PAGE, DS_RPAGE_HULL, 0);
+        btn_r -= width + sc(g, 8);
+    }
 
     draw_rect(dc, pad, fy0 + sc(g,4), pad + sc(g,4), fy1 - sc(g,4), th->accent);
     draw_text_u8(dc, g->f_body_bold, th->ink, pad + sc(g,12), fy0, btn_r, fy1,
@@ -1407,6 +1451,7 @@ static void handle_click(DsHudApp *app, int x, int y) {
             case DS_HIT_ACTION:     run_space_action(app, h->param0); break;
             case DS_HIT_EXIT:       travel(app, h->param0); break;
             case DS_HIT_REFUEL:     refuel(app); break;
+            case DS_HIT_PORT:       travel_to_port(app); break;
             case DS_HIT_EXPAND:     toggle_view(app); break;
             case DS_HIT_BEARING:    app->facing = h->param0; app->left_tab = DS_LTAB_VIEW; break;
             case DS_HIT_LOCK_PICK:  app->lock_ui.blank_vals[h->param0] = (int32_t)h->param1; break;
@@ -1492,7 +1537,7 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     hit_at(app, (int)(short)LOWORD(lp), (int)(short)HIWORD(lp)) : NULL;
                 if (hit) SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(32649)));
                 uint8_t kind = hit && (hit->kind==DS_HIT_EXIT || hit->kind==DS_HIT_ACTION ||
-                                       hit->kind==DS_HIT_REFUEL) ? hit->kind : DS_HIT_NONE;
+                                       hit->kind==DS_HIT_REFUEL || hit->kind==DS_HIT_PORT) ? hit->kind : DS_HIT_NONE;
                 uint8_t id = kind ? hit->param0 : 0;
                 if (!is_hot(app,kind,id)) {
                     if (kind && !app->hover_kind) {
@@ -1571,7 +1616,7 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
-            if (app->expanded && wp >= 'A' && wp <= 'Z') app->expanded = false;
+            if (app->expanded && wp >= 'A' && wp <= 'Z' && wp != 'P') app->expanded = false;
             switch (wp) {
                 case VK_SPACE: if (!(lp & (1L << 30))) toggle_view(app); break;
                 case VK_ESCAPE: app->expanded = false; break;
@@ -1584,6 +1629,7 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case 'M': app->right_page = DS_RPAGE_MAP; break;
                 case 'G': app->right_page = DS_RPAGE_GAZETTEER; break;
                 case 'H': app->right_page = DS_RPAGE_HULL; break;
+                case 'P': if (!(lp & (1L << 30))) travel_to_port(app); break;
                 case 'F': if (!(lp & (1L << 30))) refuel(app); break;
                 case 'O': app->right_page = DS_RPAGE_MODULES; break;
                 case VK_OEM_4: {

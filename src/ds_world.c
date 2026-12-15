@@ -1,5 +1,6 @@
 /* ds_world.c — Live System/Planet Memory-Mapping, Traversal & journey.delta (C17, Win11 x64) */
 #define _CRT_SECURE_NO_WARNINGS
+#define _CRT_RAND_S
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -225,6 +226,7 @@ static bool valid_planet_layout(const DsPlanetView *p) {
 }
 
 static void unmount_planet(DsPlanetView *p) {
+    free(p->routes.ticks);
     free(p->index);
     free(p->refs);
     ds_bin_close(&p->bin);
@@ -286,13 +288,14 @@ static bool index_planet(DsPlanetView *p) {
     return true;
 }
 
-static const DsOrbitalEdge *orbit_between(const DsSystemView *sys, uint16_t from, uint16_t to) {
-    for (uint32_t i = 0; i < sys->orbit_count; ++i) {
-        const DsOrbitalEdge *edge = &sys->orbits[i];
-        if ((edge->from_body == from && edge->to_body == to) ||
-            (!(edge->flags & 1u) && edge->to_body == from && edge->from_body == to)) return edge;
-    }
-    return NULL;
+static bool refresh_port_routes(const DsWorld *w, DsPlanetView *p) {
+    DsPortRoutes next;
+    if (!ds_home_routes(&p->bin, w->sys.bodies, w->sys.body_count, w->sys.orbits, w->sys.orbit_count,
+                        w->vm.links, w->vm.link_count, &next)) return false;
+    free(p->routes.ticks);
+    p->routes = next;
+    p->route_revision = w->vm.link_revision;
+    return true;
 }
 
 static bool mount_planet(DsWorld *w, uint16_t body_id) {
@@ -349,7 +352,7 @@ static bool mount_planet(DsWorld *w, uint16_t body_id) {
     p->rules     = (const DsRuleRec        *)ds_bin_section(&p->bin, DS_TAG_RULE, sizeof(DsRuleRec),        &p->rule_count);
     p->locks     = (const DsLockQueryRec   *)ds_bin_section(&p->bin, DS_TAG_LOCK, sizeof(DsLockQueryRec),   &p->lock_count);
 
-    if (!valid_planet_layout(p) || !index_planet(p)) {
+    if (!valid_planet_layout(p) || !index_planet(p) || (body_id == 0 && !refresh_port_routes(w,p))) {
         snprintf(w->last_err, sizeof(w->last_err), "Cannot validate or index planet tables: %s", full_path);
         unmount_planet(p);
         return false;
@@ -389,7 +392,7 @@ static void spawn_fresh_party(DsWorld *w) {
     vm->currency[1]    = 18;
     vm->world_ticks    = 1u;
     vm->vessel.hull = 90;   vm->vessel.hull_max = 100;
-    vm->vessel.fuel = 80;   vm->vessel.fuel_max = 100;
+    vm->vessel.fuel = DS_START_FUEL;   vm->vessel.fuel_max = 100;
     vm->vessel.supply = 16; vm->vessel.supply_max = 20;
     for (int s = 0; s < 6; ++s) vm->vessel.sys[s] = 95u;
 
@@ -521,7 +524,7 @@ static void refresh_exits(DsWorld *w) {
         const DsOrbitalEdge *orbit = NULL;
         if (lk->to_body_id != DS_NONE_U16) {
             if (lk->to_body_id >= w->sys.body_count) continue;
-            orbit = orbit_between(&w->sys, w->planet.body_id, lk->to_body_id);
+            orbit = ds_orbit_between(w->sys.orbits, w->sys.orbit_count, w->planet.body_id, lk->to_body_id);
             if (!orbit) continue;
         }
 
@@ -787,6 +790,33 @@ static void release_world(DsWorld *w) {
     ds_dl_free(&w->datalog);
 }
 
+/* The world seed controls geography. Independent OS randomness chooses one
+ * real ground-floor hub uniformly, without advancing the simulation RNG. */
+static bool start_homeworld(DsWorld *w) {
+    if (!mount_planet(w, 0)) return false;
+    const DsPlanetView *p = &w->planet;
+    const DsPortRoutes *r = &p->routes;
+    if (!r->hubs || !r->launch || r->reachable != r->locations) {
+        snprintf(w->last_err, sizeof(w->last_err), "Homeworld lacks a starting hub or a connected launch port.");
+        return false;
+    }
+    unsigned int draw;
+    uint32_t discard = (0u - r->hubs) % r->hubs;
+    do {
+        if (rand_s(&draw) != 0) {
+            snprintf(w->last_err, sizeof(w->last_err), "Could not select a random starting hub.");
+            return false;
+        }
+    } while (draw < discard);
+    uint32_t rank = draw % r->hubs;
+    for (uint32_t i = 0; i < p->site_count; ++i) {
+        if (!p->sites[i].level_count) continue;
+        if (rank == 0) return ds_world_enter(w, 0, i, 0, 0);
+        --rank;
+    }
+    return false;
+}
+
 bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
                    uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing) {
     memset(w, 0, sizeof(*w));
@@ -810,6 +840,10 @@ bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
     spawn_fresh_party(w);
 
     if (!load_delta_if_present(w, delta_path, out_focused_hero, out_pos_x, out_pos_y, out_facing)) goto fail;
+    if (!w->has_delta_file) {
+        if (start_homeworld(w)) return true;
+        goto fail;
+    }
     DsWorldCoord pos = w->vm.party_coord;
     if (ds_world_enter(w, pos.body_id, pos.site_id, pos.level_id, pos.space_id)) return true;
 
@@ -853,6 +887,27 @@ bool ds_world_at_port(const DsWorld *w) {
     const DsWorldCoord *c = &w->vm.party_coord;
     return w->planet.loaded && c->site_id == w->sys.bodies[w->planet.body_id].primary_hub_site &&
            c->level_id == 0 && c->space_id == 0;
+}
+
+uint32_t ds_world_port_ticks(DsWorld *w) {
+    DsPlanetView *p = &w->planet;
+    if (!p->loaded || p->body_id != 0 || !w->cur_space) return UINT32_MAX;
+    if (p->route_revision != w->vm.link_revision && !refresh_port_routes(w, p)) return UINT32_MAX;
+    uint32_t index = w->cur_level ? w->cur_level->first_space + w->cur_space->space_id
+                                  : p->space_count + w->cur_site->site_id;
+    return p->routes.ticks[index];
+}
+
+bool ds_world_travel_to_port(DsWorld *w, char *out_msg, size_t msg_cap) {
+    uint32_t ticks = ds_world_port_ticks(w);
+    if (ticks == UINT32_MAX || ticks == 0 || w->vm.world_ticks > UINT64_MAX - ticks) {
+        snprintf(out_msg, msg_cap, "%s", ticks == 0 ? "Already at the spaceport." : "No open route to the spaceport.");
+        return false;
+    }
+    if (!ds_world_enter(w, 0, w->sys.bodies[0].primary_hub_site, 0, 0)) return false;
+    w->vm.world_ticks += ticks;
+    snprintf(out_msg, msg_cap, "Reached %s spaceport in %u ticks. Choose a flight or refuel.", w->lex_seg[5], ticks);
+    return true;
 }
 
 bool ds_world_refuel(DsWorld *w, char *out_msg, size_t msg_cap) {

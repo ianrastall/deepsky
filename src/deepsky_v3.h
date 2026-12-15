@@ -19,6 +19,9 @@ extern "C" {
 #define DS_ATTR_COUNT       5u
 #define DS_SKILL_COUNT      12u
 #define DS_SPACE_CHANNELS   6u
+#define DS_SPACE_HUB        0u /* Explicit hub room in DsSpaceRec.space_kind */
+#define DS_START_FUEL       80u
+#define DS_WORLD_MAX_EXITS  16u
 #define DS_NONE_U16         0xFFFFu
 #define DS_NONE_U32         0xFFFFFFFFu
 

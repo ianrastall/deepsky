@@ -143,7 +143,15 @@ static void test_hud(bool save) {
     assert(app->lock_ui.active);
     render(save ? "lock.bmp" : NULL, 1360, 822, 4, 0, false);
     reset_lock_ui(app);
-    assert(ds_world_enter(w, 0, 0, 0, 0));
+    assert(ds_world_enter(w, 0, 20, 0, 0));
+    welcome(app);
+    render(NULL, 1360, 822, 4, 0, false);
+    click_target(DS_HIT_RIGHT_PAGE, DS_RPAGE_HULL);
+    assert(!ds_world_at_port(w));
+    render(save ? "port.bmp" : NULL, 1360, 822, 4, 0, true);
+    click_target(DS_HIT_PORT, 0);
+    assert(ds_world_at_port(w));
+    app->right_page = DS_RPAGE_MAP;
     app->facing = 0;
     app->zoom_tier = 0;
     render(save ? "orbits.bmp" : NULL, 1360, 822, 4, 0, false);

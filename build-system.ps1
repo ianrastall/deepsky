@@ -77,6 +77,7 @@ if (-not $SkipCompile) {
 
     $forgeSrc = @(
         (Join-Path $SrcDir "ds_forge.c"),
+        (Join-Path $SrcDir "ds_routes.c"),
         (Join-Path $SrcDir "ds_bin.c"),
         (Join-Path $SrcDir "ds_datalog.c"),
         (Join-Path $SrcDir "coursetome_seed.c")
@@ -89,6 +90,7 @@ if (-not $SkipCompile) {
         (Join-Path $SrcDir "ds_hud_win32.c"),
         (Join-Path $SrcDir "ds_wireframe.c"),
         (Join-Path $SrcDir "ds_world.c"),
+        (Join-Path $SrcDir "ds_routes.c"),
         (Join-Path $SrcDir "ds_bin.c"),
         (Join-Path $SrcDir "ds_vm.c"),
         (Join-Path $SrcDir "ds_datalog.c"),

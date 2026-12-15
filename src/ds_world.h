@@ -6,13 +6,13 @@
 #include "ds_bin.h"
 #include "ds_vm.h"
 #include "ds_datalog.h"
+#include "ds_routes.h"
 #include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define DS_WORLD_MAX_EXITS     16u
 #define DS_WORLD_MAX_DSPACES  256u
 #define DS_WORLD_MAX_DTERMS   512u
 #define DS_WORLD_MAX_CANDS     32u
@@ -72,6 +72,8 @@ typedef struct {
     DsBinFile               bin;
     DsSiteIndex            *index;
     uint32_t               *refs;
+    DsPortRoutes            routes;
+    uint32_t                route_revision;
     bool                    loaded;
     uint16_t                body_id;
     char                    filename[128];
@@ -164,6 +166,8 @@ int  ds_world_save_delta(DsWorld *w, uint8_t focused_hero, int8_t pos_x, int8_t 
 bool ds_world_enter(DsWorld *w, uint16_t body_id, uint32_t site_id, uint16_t level_id, uint16_t space_id);
 bool ds_world_travel_exit(DsWorld *w, uint32_t exit_idx, char *out_msg, size_t msg_cap);
 bool ds_world_at_port(const DsWorld *w);
+uint32_t ds_world_port_ticks(DsWorld *w);
+bool ds_world_travel_to_port(DsWorld *w, char *out_msg, size_t msg_cap);
 bool ds_world_refuel(DsWorld *w, char *out_msg, size_t msg_cap);
 bool ds_world_random_drop(DsWorld *w, char *out_msg, size_t msg_cap);
 

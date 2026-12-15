@@ -36,6 +36,7 @@ enum DsHitKind {
     DS_HIT_SAVE_BTN,
     DS_HIT_RANDOM_BTN,
     DS_HIT_REFUEL,
+    DS_HIT_PORT,
     DS_HIT_EXPAND,
     DS_HIT_BEARING
 };
