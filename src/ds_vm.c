@@ -575,8 +575,13 @@ bool ds_vm_exec(DsVmState *vm, DsExecCtx *ctx,
 
             case DS_OP_TRIGGER_MECH: {
                 const DsMechanismRec *m = NULL;
-                for (uint32_t i = 0; i < vm->mech_count; ++i) {
-                    if (vm->mechs[i].mech_id == (uint32_t)op->a) { m = &vm->mechs[i]; break; }
+                uint32_t id = (uint32_t)op->a;
+                if (id < vm->mech_count && vm->mechs[id].mech_id == id) {
+                    m = &vm->mechs[id];
+                } else {
+                    for (uint32_t i = 0; i < vm->mech_count; ++i) {
+                        if (vm->mechs[i].mech_id == id) { m = &vm->mechs[i]; break; }
+                    }
                 }
                 if (!m) { ctx->outcome = DS_OUT_FAIL; break; }
                 DsMechStateEntry *ms = get_or_add_mech_state(vm, m);

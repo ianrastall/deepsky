@@ -61,9 +61,17 @@ typedef struct {
     const DsOrbitalEdge  *orbits;      uint32_t orbit_count;
 } DsSystemView;
 
+/* Three contiguous ranges in refs per site. The following site's links offset
+ * marks the end of this site's locks. Offsets never enter a world file. */
+typedef struct {
+    uint32_t links, mechs, locks;
+} DsSiteIndex;
+
 /* Mounted planet-<id>.bin views */
 typedef struct {
     DsBinFile               bin;
+    DsSiteIndex            *index;
+    uint32_t               *refs;
     bool                    loaded;
     uint16_t                body_id;
     char                    filename[128];
@@ -95,6 +103,8 @@ typedef struct {
     uint8_t  way;
     uint8_t  link_kind;
     uint8_t  squares;
+    uint16_t fuel_cost;
+    uint16_t travel_ticks;
     uint8_t  state;        /* 0=Open, 1=Locked, 2=Sealed, 3=Hidden */
     char     dest_label[64];
     char     coord_label[64];
@@ -153,6 +163,8 @@ int  ds_world_save_delta(DsWorld *w, uint8_t focused_hero, int8_t pos_x, int8_t 
 /* Navigation & Live Actions */
 bool ds_world_enter(DsWorld *w, uint16_t body_id, uint32_t site_id, uint16_t level_id, uint16_t space_id);
 bool ds_world_travel_exit(DsWorld *w, uint32_t exit_idx, char *out_msg, size_t msg_cap);
+bool ds_world_at_port(const DsWorld *w);
+bool ds_world_refuel(DsWorld *w, char *out_msg, size_t msg_cap);
 bool ds_world_random_drop(DsWorld *w, char *out_msg, size_t msg_cap);
 
 bool ds_world_operate_mech(DsWorld *w, uint8_t hero_idx, char *out_msg, size_t msg_cap);

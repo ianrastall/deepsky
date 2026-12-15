@@ -34,7 +34,8 @@ enum DsHitKind {
     DS_HIT_LOCK_PICK,
     DS_HIT_LOCK_SUBMIT,
     DS_HIT_SAVE_BTN,
-    DS_HIT_RANDOM_BTN
+    DS_HIT_RANDOM_BTN,
+    DS_HIT_REFUEL
 };
 
 typedef struct {

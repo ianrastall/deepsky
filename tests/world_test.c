@@ -78,10 +78,57 @@ static void test_lock(void) {
     assert(w.vm.currency[0] == coins + (int32_t)w.cur_lock->reward_value * 85 / 100);
 }
 
+/* Compare against the original full scan at hubs, stairs, rooms and minor sites. */
+static void test_index(void) {
+    for (uint16_t b = 0; b < 5; ++b) {
+        const DsPlanetView *p = &w.planet;
+        assert(ds_world_enter(&w, b, 0, 0, 0));
+        for (uint32_t s = 0; s < p->site_count; ++s) {
+            const DsSiteIndex *idx = &p->index[s];
+            assert(idx->links <= idx->mechs && idx->mechs <= idx->locks && idx->locks <= idx[1].links);
+            assert(idx->mechs - idx->links < 40);
+            for (uint32_t i = idx->links; i < idx->mechs; ++i) {
+                const DsLinkRec *lk = &p->links[p->refs[i]];
+                assert(lk->from_site == s || (lk->to_body_id == DS_NONE_U16 && lk->to_site == s));
+                if (i > idx->links) assert(p->refs[i] > p->refs[i-1]);
+            }
+        }
+        for (uint32_t s = 0; s < p->site_count; s += 31) {
+            for (uint16_t l = 0; l < 2; ++l) {
+                for (uint16_t r = 0; r < 3; ++r) {
+                    assert(ds_world_enter(&w, b, s, l, r));
+                    const DsWorldCoord c = w.vm.party_coord;
+                    uint32_t n = 0;
+                    for (uint32_t i = 0; i < p->link_count; ++i) {
+                        const DsLinkRec *lk = &p->links[i];
+                        bool f = lk->from_site == s && lk->from_level == c.level_id && lk->from_space == c.space_id;
+                        bool rev = lk->back_way != 0xFF && lk->to_body_id == DS_NONE_U16 &&
+                                   lk->to_site == s && lk->to_level == c.level_id && lk->to_space == c.space_id;
+                        if (f || rev) {
+                            assert(n < w.exit_count && w.exits[n].link_id == lk->link_id);
+                            ++n;
+                        }
+                    }
+                    assert(n == w.exit_count);
+                }
+            }
+        }
+    }
+    assert(ds_world_enter(&w, 0, 0, 0, 0));
+}
+
 static void test_travel(void) {
     uint32_t exit_idx = 0;
     while (exit_idx < w.exit_count && w.exits[exit_idx].to_body_id != 1) ++exit_idx;
     assert(exit_idx < w.exit_count);
+    assert(w.exits[exit_idx].fuel_cost == 12 && w.exits[exit_idx].travel_ticks == 2);
+    w.vm.vessel.fuel = 11;
+    uint64_t t = w.vm.world_ticks;
+    assert(!ds_world_travel_exit(&w, exit_idx, msg, sizeof(msg)));
+    assert(w.vm.vessel.fuel == 11 && w.vm.world_ticks == t && w.planet.body_id == 0);
+    int32_t coin = w.vm.currency[0];
+    assert(ds_world_refuel(&w, msg, sizeof(msg)));
+    assert(w.vm.vessel.fuel == 31 && w.vm.currency[0] == coin - 20 && w.vm.world_ticks == t + 1);
     int16_t fuel = w.vm.vessel.fuel;
     uint64_t ticks = w.vm.world_ticks;
     const DsSpaceRec *start = w.cur_space;
@@ -91,9 +138,25 @@ static void test_travel(void) {
     assert(w.vm.vessel.fuel == fuel && w.vm.world_ticks == ticks && w.cur_space == start);
     assert(rename("moon.bak", moon) == 0);
     assert(ds_world_travel_exit(&w, exit_idx, msg, sizeof(msg)));
-    assert(w.planet.body_id == 1 && w.vm.vessel.fuel < fuel && w.vm.world_ticks > ticks);
+    assert(w.planet.body_id == 1 && w.vm.vessel.fuel == fuel - 12 && w.vm.world_ticks == ticks + 2);
     assert(!ds_world_lock_is_solved(&w, 0) && !ds_world_lock_attempts(&w, 0));
     assert(ds_world_link_state(&w, &w.planet.links[0]) == 0);
+    w.vm.currency[0] = 3;
+    assert(ds_world_refuel(&w, msg, sizeof(msg)) && w.vm.vessel.fuel == 22 && !w.vm.currency[0]);
+    assert(!ds_world_refuel(&w, msg, sizeof(msg)));
+    w.vm.currency[0] = coin;
+    w.vm.vessel.fuel = 99;
+    assert(ds_world_refuel(&w, msg, sizeof(msg)) && w.vm.vessel.fuel == 100 && w.vm.currency[0] == coin - 1);
+    assert(!ds_world_refuel(&w, msg, sizeof(msg)));
+    for (uint32_t i = 0; i < w.exit_count; ++i) {
+        if (w.exits[i].to_body_id == 0) {
+            assert(ds_world_travel_exit(&w, i, msg, sizeof(msg)));
+            break;
+        }
+    }
+    assert(w.planet.body_id == 0 && w.vm.vessel.fuel == 88);
+    assert(ds_world_enter(&w, 0, 0, 1, 0));
+    assert(!ds_world_refuel(&w, msg, sizeof(msg)) && w.vm.vessel.fuel == 88);
 }
 
 static void test_mechanisms(void) {
@@ -159,6 +222,7 @@ static void test_save(void) {
 int main(void) {
     test_interlocks();
     assert(ds_world_open(&w, "test world", 7, NULL, NULL, NULL, NULL));
+    test_index();
     test_vm();
     test_lock();
     test_travel();

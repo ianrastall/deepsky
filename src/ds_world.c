@@ -224,6 +224,77 @@ static bool valid_planet_layout(const DsPlanetView *p) {
     return true;
 }
 
+static void unmount_planet(DsPlanetView *p) {
+    free(p->index);
+    free(p->refs);
+    ds_bin_close(&p->bin);
+    memset(p, 0, sizeof(*p));
+}
+
+static bool index_reverse(const DsLinkRec *link) {
+    return link->to_body_id == DS_NONE_U16 && link->back_way != 0xFFu &&
+           link->to_site != link->from_site;
+}
+
+/* Index local links once, inter-site roads at both ends, and launches only
+ * at their source. Build before the swap so a failure leaves the old view live. */
+static bool index_planet(DsPlanetView *p) {
+    uint64_t count = (uint64_t)p->link_count + p->mech_count + p->lock_count;
+    DsSiteIndex *idx = calloc((size_t)p->site_count + 1u, sizeof(*idx));
+    if (!idx) return false;
+    p->index = idx;
+    for (uint32_t i = 0; i < p->link_count; ++i) {
+        const DsLinkRec *lk = &p->links[i];
+        if (lk->from_site >= p->site_count ||
+            (lk->to_body_id == DS_NONE_U16 && lk->to_site >= p->site_count)) return false;
+        idx[lk->from_site].links++;
+        if (index_reverse(lk)) {
+            idx[lk->to_site].links++;
+            ++count;
+        }
+    }
+    for (uint32_t i = 0; i < p->mech_count; ++i) {
+        if (p->mechs[i].site_id >= p->site_count) return false;
+        idx[p->mechs[i].site_id].mechs++;
+    }
+    for (uint32_t i = 0; i < p->lock_count; ++i) {
+        if (p->locks[i].site_id >= p->site_count) return false;
+        idx[p->locks[i].site_id].locks++;
+    }
+    if (count > UINT32_MAX) return false;
+    p->refs = malloc((size_t)count * sizeof(*p->refs));
+    if (count && !p->refs) return false;
+
+    /* Counts become end offsets, then start offsets as the reverse fill
+     * restores the original file order (including quick-way hotkeys). */
+    uint32_t cursor = 0;
+    for (uint32_t i = 0; i < p->site_count; ++i) {
+        cursor = (idx[i].links += cursor);
+        cursor = (idx[i].mechs += cursor);
+        cursor = (idx[i].locks += cursor);
+    }
+    idx[p->site_count].links = cursor;
+    for (uint32_t i = p->link_count; i-- > 0;) {
+        const DsLinkRec *lk = &p->links[i];
+        p->refs[--idx[lk->from_site].links] = i;
+        if (index_reverse(lk)) p->refs[--idx[lk->to_site].links] = i;
+    }
+    for (uint32_t i = p->mech_count; i-- > 0;)
+        p->refs[--idx[p->mechs[i].site_id].mechs] = i;
+    for (uint32_t i = p->lock_count; i-- > 0;)
+        p->refs[--idx[p->locks[i].site_id].locks] = i;
+    return true;
+}
+
+static const DsOrbitalEdge *orbit_between(const DsSystemView *sys, uint16_t from, uint16_t to) {
+    for (uint32_t i = 0; i < sys->orbit_count; ++i) {
+        const DsOrbitalEdge *edge = &sys->orbits[i];
+        if ((edge->from_body == from && edge->to_body == to) ||
+            (!(edge->flags & 1u) && edge->to_body == from && edge->from_body == to)) return edge;
+    }
+    return NULL;
+}
+
 static bool mount_planet(DsWorld *w, uint16_t body_id) {
     if (w->planet.loaded && w->planet.body_id == body_id) return true;
     if (body_id >= w->sys.body_count) return false;
@@ -278,12 +349,12 @@ static bool mount_planet(DsWorld *w, uint16_t body_id) {
     p->rules     = (const DsRuleRec        *)ds_bin_section(&p->bin, DS_TAG_RULE, sizeof(DsRuleRec),        &p->rule_count);
     p->locks     = (const DsLockQueryRec   *)ds_bin_section(&p->bin, DS_TAG_LOCK, sizeof(DsLockQueryRec),   &p->lock_count);
 
-    if (!valid_planet_layout(p)) {
-        snprintf(w->last_err, sizeof(w->last_err), "Invalid planet tables: %s", full_path);
-        ds_bin_close(&next.bin);
+    if (!valid_planet_layout(p) || !index_planet(p)) {
+        snprintf(w->last_err, sizeof(w->last_err), "Cannot validate or index planet tables: %s", full_path);
+        unmount_planet(p);
         return false;
     }
-    ds_bin_close(&w->planet.bin);
+    unmount_planet(&w->planet);
     w->planet = next;
     ds_dl_clear(&w->datalog);
 
@@ -440,12 +511,19 @@ static void refresh_exits(DsWorld *w) {
     uint16_t lid = w->cur_space->level_id;
     uint16_t spc = w->cur_space->space_id;
 
-    for (uint32_t i = 0u; i < w->planet.link_count && w->exit_count < DS_WORLD_MAX_EXITS; ++i) {
-        const DsLinkRec *lk = &w->planet.links[i];
+    const DsSiteIndex *range = &w->planet.index[sid];
+    for (uint32_t i = range->links; i < range->mechs && w->exit_count < DS_WORLD_MAX_EXITS; ++i) {
+        const DsLinkRec *lk = &w->planet.links[w->planet.refs[i]];
         bool fwd = (lk->from_site == sid && lk->from_level == lid && lk->from_space == spc);
         bool rev = (!fwd && lk->back_way != 0xFFu && lk->to_body_id == DS_NONE_U16 &&
                     lk->to_site == sid && lk->to_level == lid && lk->to_space == spc);
         if (!fwd && !rev) continue;
+        const DsOrbitalEdge *orbit = NULL;
+        if (lk->to_body_id != DS_NONE_U16) {
+            if (lk->to_body_id >= w->sys.body_count) continue;
+            orbit = orbit_between(&w->sys, w->planet.body_id, lk->to_body_id);
+            if (!orbit) continue;
+        }
 
         DsExitView *ev = &w->exits[w->exit_count++];
         memset(ev, 0, sizeof(*ev));
@@ -457,6 +535,8 @@ static void refresh_exits(DsWorld *w) {
         ev->way        = fwd ? lk->way        : lk->back_way;
         ev->link_kind  = lk->link_kind;
         ev->squares    = lk->squares;
+        ev->fuel_cost = orbit ? orbit->fuel_cost : 0u;
+        ev->travel_ticks = orbit ? orbit->travel_ticks : (lk->squares ? lk->squares : 1u);
         ev->state      = ds_world_link_state(w, lk);
 
         if (ev->to_body_id != DS_NONE_U16 && ev->to_body_id < w->sys.body_count) {
@@ -534,21 +614,17 @@ bool ds_world_enter(DsWorld *w, uint16_t body_id, uint32_t site_id,
 
     /* Find mechanism in this exact space and lock for this site */
     w->cur_mech = NULL;
-    for (uint32_t i = 0u; i < p->mech_count; ++i) {
-        if (p->mechs[i].site_id == site_id && p->mechs[i].level_id == level_id &&
-            p->mechs[i].space_id == space_id) {
-            w->cur_mech = &p->mechs[i];
+    const DsSiteIndex *range = &p->index[site_id];
+    for (uint32_t i = range->mechs; i < range->locks; ++i) {
+        const DsMechanismRec *mech = &p->mechs[p->refs[i]];
+        if (mech->level_id == level_id && mech->space_id == space_id) {
+            w->cur_mech = mech;
             break;
         }
     }
     w->cur_lock = NULL;
-    if (w->cur_site->flags & 0x04u) {
-        for (uint32_t i = 0u; i < p->lock_count; ++i) {
-            if (p->locks[i].site_id == site_id) {
-                w->cur_lock = &p->locks[i];
-                break;
-            }
-        }
+    if ((w->cur_site->flags & 0x04u) && range->locks < p->index[site_id + 1u].links) {
+        w->cur_lock = &p->locks[p->refs[range->locks]];
     }
 
     /* Build 9-tier lexical coordinate segments */
@@ -705,7 +781,7 @@ int ds_world_save_delta(DsWorld *w, uint8_t focused_hero, int8_t pos_x, int8_t p
 }
 
 static void release_world(DsWorld *w) {
-    ds_bin_close(&w->planet.bin);
+    unmount_planet(&w->planet);
     ds_bin_close(&w->sys.bin);
     ds_bin_close(&w->core.bin);
     ds_dl_free(&w->datalog);
@@ -759,20 +835,44 @@ bool ds_world_travel_exit(DsWorld *w, uint32_t exit_idx, char *out_msg, size_t m
         return false;
     }
     uint16_t dst_body = (ev.to_body_id != DS_NONE_U16) ? ev.to_body_id : w->planet.body_id;
-    bool launch = dst_body != w->planet.body_id;
-    if (launch) {
-        if (w->vm.vessel.fuel < (int16_t)ev.squares) {
-            snprintf(out_msg, msg_cap, "Insufficient vessel fuel for orbital launch.");
-            return false;
-        }
+    if (ev.fuel_cost && w->vm.vessel.fuel < ev.fuel_cost) {
+        snprintf(out_msg, msg_cap, "Launch needs %u fuel. Press F to refuel at the port.", ev.fuel_cost);
+        return false;
     }
     if (!ds_world_enter(w, dst_body, ev.to_site, ev.to_level, ev.to_space)) {
         snprintf(out_msg, msg_cap, "Could not mount destination container.");
         return false;
     }
-    if (launch) w->vm.vessel.fuel -= ev.squares;
-    w->vm.world_ticks += (ev.squares > 0u) ? (uint64_t)ev.squares : 1u;
+    w->vm.vessel.fuel = (int16_t)(w->vm.vessel.fuel - ev.fuel_cost);
+    w->vm.world_ticks += ev.travel_ticks;
     snprintf(out_msg, msg_cap, "Arrived at %s (%s).", w->space_name, w->lex_seg[5]);
+    return true;
+}
+
+bool ds_world_at_port(const DsWorld *w) {
+    const DsWorldCoord *c = &w->vm.party_coord;
+    return w->planet.loaded && c->site_id == w->sys.bodies[w->planet.body_id].primary_hub_site &&
+           c->level_id == 0 && c->space_id == 0;
+}
+
+bool ds_world_refuel(DsWorld *w, char *out_msg, size_t msg_cap) {
+    if (!ds_world_at_port(w)) {
+        snprintf(out_msg, msg_cap, "Refuel at the primary hub, site %u, L0, S0.",
+                 w->sys.bodies[w->planet.body_id].primary_hub_site);
+        return false;
+    }
+    DsVesselState *v = &w->vm.vessel;
+    int amount = v->fuel_max - v->fuel;
+    if (amount <= 0 || w->vm.currency[0] <= 0) {
+        snprintf(out_msg, msg_cap, "%s", amount <= 0 ? "Tank full." : "Refueling requires coin.");
+        return false;
+    }
+    if (amount > 20) amount = 20;
+    if (amount > w->vm.currency[0]) amount = w->vm.currency[0];
+    w->vm.currency[0] -= amount;
+    v->fuel = (int16_t)(v->fuel + amount);
+    ++w->vm.world_ticks;
+    snprintf(out_msg, msg_cap, "Bought %d fuel for %d coin. Tank %d/%d.", amount, amount, v->fuel, v->fuel_max);
     return true;
 }
 

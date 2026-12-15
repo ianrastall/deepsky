@@ -198,6 +198,27 @@ static void reset_lock_ui(DsHudApp *app) {
     for (int i = 0; i < 4; ++i) app->lock_ui.blank_vals[i] = -1;
 }
 
+static void travel(DsHudApp *app, uint32_t idx) {
+    if (ds_world_travel_exit(&app->world, idx, app->banner_note, sizeof(app->banner_note))) {
+        reset_lock_ui(app);
+        app->pos_x = app->pos_y = 0;
+        app->hit_count = 0;
+    }
+}
+
+static void refuel(DsHudApp *app) {
+    app->right_page = DS_RPAGE_HULL;
+    ds_world_refuel(&app->world, app->banner_note, sizeof(app->banner_note));
+}
+
+static void exit_label(const DsExitView *ev, char *buf, size_t cap) {
+    if (ev->to_body_id != DS_NONE_U16) {
+        snprintf(buf, cap, "%s   /   %u fuel   /   %u ticks", ev->dest_label, ev->fuel_cost, ev->travel_ticks);
+    } else {
+        snprintf(buf, cap, "%-7s  %-26s  %u sq", g_way_names[ev->way % 7u], ev->dest_label, ev->squares);
+    }
+}
+
 static void run_space_action(DsHudApp *app, uint8_t idx) {
     DsWorld *w = &app->world;
     if (idx == 0u) {
@@ -236,8 +257,7 @@ static void run_space_action(DsHudApp *app, uint8_t idx) {
                  "Short rest taken. Focus restored, Supply %d/%d.",
                  w->vm.vessel.supply, w->vm.vessel.supply_max);
     } else if (idx >= 4u && (uint32_t)(idx - 4u) < w->exit_count) {
-        reset_lock_ui(app);
-        ds_world_travel_exit(w, (uint32_t)(idx - 4u), app->banner_note, sizeof(app->banner_note));
+        travel(app, idx - 4u);
     }
 }
 
@@ -596,13 +616,14 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
         draw_rect(dc, lx, y, lr, y + hh, th->ribbon);
         draw_text_u8(dc, g->f_caps, th->ink, lx + sc(g, 8), y, lr - sc(g, 6), y + hh,
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                     "WAY      DESTINATION                     COORD                    DIST");
+                     "ROUTE   /   DISTANCE OR LAUNCH COST");
         y += hh + sc(g, 2);
         for (uint32_t i = 0u; i < w->exit_count && y + rh < dock_y - sc(g, 4); ++i) {
             const DsExitView *ev = &w->exits[i];
             char row[192];
-            snprintf(row, sizeof(row), "%-7s  %-30s  %-23s  %u sq",
-                     g_way_names[ev->way % 7u], ev->dest_label, ev->coord_label, (unsigned)ev->squares);
+            char label[128];
+            exit_label(ev, label, sizeof(label));
+            snprintf(row, sizeof(row), "%-46s  %s", label, ev->coord_label);
             bool launch = (ev->to_body_id != DS_NONE_U16);
             draw_rect(dc, lx, y, lr, y + rh, (i & 1u) ? th->row_alt : th->bg);
             draw_text_u8(dc, g->f_mono, launch ? th->accent : th->ink, lx + sc(g, 8), y, lr - sc(g, 6), y + rh,
@@ -618,8 +639,15 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
     if (!app->lock_ui.active) {
         int y = dock_y + sc(g, 6);
         draw_rect(dc, lx, y, lr, y + dhdr_h, th->ribbon);
-        draw_text_u8(dc, g->f_caps, th->ink, lx + sc(g, 8), y, lr - sc(g, 8), y + dhdr_h,
-                     DT_LEFT | DT_VCENTER | DT_SINGLELINE, "ACTIONS & QUICK WAYS  (KEYS 1-8 OR CLICK)");
+        bool port = ds_world_at_port(w);
+        int fuel_left = lr - (port ? sc(g, 178) : 0);
+        draw_text_u8(dc, g->f_caps, th->ink, lx + sc(g, 8), y, fuel_left, y + dhdr_h,
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, "ACTIONS & QUICK WAYS  (KEYS 1-8 OR CLICK)");
+        if (port) {
+            draw_text_u8(dc, g->f_caps, th->accent, fuel_left, y, lr - sc(g, 8), y + dhdr_h,
+                         DT_RIGHT | DT_VCENTER | DT_SINGLELINE, "REFUEL  F   /   1 COIN PER UNIT");
+            add_hit(app, fuel_left, y, lr, y + dhdr_h, DS_HIT_REFUEL, 0, 0);
+        }
         y += dhdr_h + sc(g, 4);
 
         char a1[96], a3[96];
@@ -647,10 +675,9 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
         y += sc(g, 4);
         int exit_rh = sc(g, 24);
         for (uint32_t i = 0u; i < w->exit_count && i < 4u && y + exit_rh <= footer_y - sc(g, 4); ++i) {
-            char erow[128];
-            snprintf(erow, sizeof(erow), "%u. Go %s -> %s (%u sq)",
-                     (unsigned)(5u + i), g_way_names[w->exits[i].way % 7u],
-                     w->exits[i].dest_label, (unsigned)w->exits[i].squares);
+            char erow[160], label[128];
+            exit_label(&w->exits[i], label, sizeof(label));
+            snprintf(erow, sizeof(erow), "%u. %s", 5u + i, label);
             bool launch = (w->exits[i].to_body_id != DS_NONE_U16);
             draw_text_u8(dc, g->f_mono, launch ? th->accent : th->muted, lx + sc(g, 8), y, lr - sc(g, 8), y + exit_rh,
                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, erow);
@@ -722,7 +749,8 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
     draw_text_u8(dc, g->f_title, th->ink, rx, title_y, rr, title_y + title_h,
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                  (app->right_page == DS_RPAGE_CHAR) ? "CHARACTER SHEET" :
-                 (app->right_page == DS_RPAGE_MAP)  ? "SURVEY PLAN" : "EXPEDITION LEDGER");
+                 (app->right_page == DS_RPAGE_MAP)  ? "SURVEY PLAN" :
+                 (app->right_page == DS_RPAGE_HULL) ? "KESTREL  /  ORBITAL ROUTES" : "EXPEDITION LEDGER");
 
     draw_line(dc, rx, tab_y + tab_h, rr, tab_y + tab_h, th->border, 1);
     tx = rx;
@@ -948,6 +976,34 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
                 y += lrh;
             }
         }
+    } else if (app->right_page == DS_RPAGE_HULL) {
+        int y = cy, rh = sc(g, 34);
+        const DsVesselState *v = &w->vm.vessel;
+        char line[192];
+        snprintf(line, sizeof(line), "HULL %d/%d     FUEL %d/%d     SUPPLY %d/%d     COIN %d",
+                 v->hull, v->hull_max, v->fuel, v->fuel_max, v->supply, v->supply_max, w->vm.currency[0]);
+        draw_text_u8(dc, g->f_mono, th->ink, cx, y, rr, y + rh, DT_SINGLELINE | DT_VCENTER, line);
+        y += rh;
+        bool port = ds_world_at_port(w);
+        draw_rect(dc, cx, y, rr, y + rh, port ? th->tab_act : th->ribbon);
+        if (port) snprintf(line, sizeof(line), "REFUEL  [F]     Up to 20 units   /   1 coin each   /   1 tick");
+        else snprintf(line, sizeof(line), "Refuel at Site %u, L0, S0", w->sys.bodies[w->planet.body_id].primary_hub_site);
+        draw_text_u8(dc, g->f_caps, port ? th->accent : th->muted, cx + sc(g, 10), y, rr, y + rh,
+                     DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, line);
+        if (port) add_hit(app, cx, y, rr, y + rh, DS_HIT_REFUEL, 0, 0);
+        y += rh + sc(g, 10);
+        draw_text_u8(dc, g->f_body, th->ink, cx, y, rr, y + rh * 2, DT_WORDBREAK, app->banner_note);
+        y += rh * 2;
+        for (uint32_t i = 0; i < w->exit_count && y + rh < footer_y; ++i) {
+            const DsExitView *ev = &w->exits[i];
+            if (ev->to_body_id == DS_NONE_U16) continue;
+            exit_label(ev, line, sizeof(line));
+            draw_line(dc, cx, y, rr, y, th->border, 1);
+            draw_text_u8(dc, g->f_mono, v->fuel >= ev->fuel_cost ? th->ok : th->accent,
+                         cx, y, rr, y + rh, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, line);
+            add_hit(app, cx, y, rr, y + rh, DS_HIT_EXIT, (uint8_t)i, 0);
+            y += rh;
+        }
     } else if (app->right_page == DS_RPAGE_MODULES) {
         int hdr_h = sc(g, 20);
         draw_text_u8(dc, g->f_caps, th->ink, cx, cy, rr, cy + hdr_h,
@@ -970,7 +1026,7 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
     } else {
         int hdr_h = sc(g, 20);
         draw_text_u8(dc, g->f_caps, th->ink, cx, cy, rr, cy + hdr_h, DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                     (app->right_page == DS_RPAGE_HULL) ? "VESSEL & ORBITAL ROUTES" : "PLANET GAZETTEER");
+                     "PLANET GAZETTEER");
         char gbuf[512];
         snprintf(gbuf, sizeof(gbuf),
                  "Body: %s (%s)\nDomains: %u   Zones: %u   Regions: %u\nSites: %u   Materialized Levels: %u   Spaces: %u\n"
@@ -1050,7 +1106,8 @@ static void handle_click(DsHudApp *app, int x, int y) {
             case DS_HIT_RAIL_SEC:   app->rail_sec[app->right_page] = h->param0; break;
             case DS_HIT_SUB_FILTER: app->sub_filter[app->right_page][app->rail_sec[app->right_page] % 6u] = h->param0; break;
             case DS_HIT_ACTION:     run_space_action(app, h->param0); break;
-            case DS_HIT_EXIT:       reset_lock_ui(app); ds_world_travel_exit(&app->world, h->param0, app->banner_note, sizeof(app->banner_note)); break;
+            case DS_HIT_EXIT:       travel(app, h->param0); break;
+            case DS_HIT_REFUEL:     refuel(app); break;
             case DS_HIT_LOCK_PICK:  app->lock_ui.blank_vals[h->param0] = (int32_t)h->param1; break;
             case DS_HIT_LOCK_SUBMIT:ds_world_submit_lock(&app->world, app->lock_ui.blank_vals, 1u, app->lock_ui.status_msg, sizeof(app->lock_ui.status_msg)); break;
             case DS_HIT_SAVE_BTN: {
@@ -1183,6 +1240,7 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case 'M': app->right_page = DS_RPAGE_MAP; break;
                 case 'G': app->right_page = DS_RPAGE_GAZETTEER; break;
                 case 'H': app->right_page = DS_RPAGE_HULL; break;
+                case 'F': if (!(lp & (1L << 30))) refuel(app); break;
                 case 'O': app->right_page = DS_RPAGE_MODULES; break;
                 case VK_OEM_4: {
                     uint8_t rcnt = (app->right_page == DS_RPAGE_CHAR) ? 5u : 4u;
