@@ -76,7 +76,7 @@ static V arc(float x, float y, float z, float radius, float a) {
 }
 static void dial(float x, float y, float z, float r, unsigned fill, unsigned pen, int spokes) {
     V center = v(x, y, z);
-    int count = r < .16f ? 12 : 48;
+    int count = r < .06f ? 8 : r < .16f || !scene.detail ? 12 : 48;
     V last = arc(x, y, z, r, 0);
     for (int i = 1; i <= count; ++i) {
         V next = arc(x, y, z, r, 2 * PI * i / count);
@@ -118,12 +118,43 @@ static void beam(V a, V b, float radius) {
         edge(LINE, u, p);
     }
 }
+
+/* A turned metal tube, with a dark face and visible rim at the far end. */
+static void tube(V a, V b, float radius, unsigned cap) {
+    V axis = Vector3Normalize(Vector3Subtract(b, a));
+    V right = Vector3Scale(
+        Vector3Normalize(Vector3CrossProduct(axis, fabsf(axis.y) > .98f ? v(1, 0, 0) : v(0, 1, 0))), radius);
+    V up = Vector3CrossProduct(axis, right);
+    int sides = scene.detail ? 32 : 12;
+    V offset = right;
+    for (int i = 1; i <= sides; ++i) {
+        float angle = 2 * PI * i / sides;
+        V next = Vector3Add(Vector3Scale(right, cosf(angle)), Vector3Scale(up, sinf(angle)));
+        V p = Vector3Add(a, offset), q = Vector3Add(a, next);
+        V r = Vector3Add(b, next), s = Vector3Add(b, offset);
+        face(i < sides / 2 ? WASH : SHADE, p, q, r, s);
+        face(cap, b, r, s, b);
+        face(SHADE, a, p, q, a);
+        edge(INK, p, q);
+        edge(INK, r, s);
+        if (i % (sides / 4) == 0) edge(FAINT, q, r);
+        offset = next;
+    }
+}
 static void crate(float x, float y, float z, float s) {
     block(WASH, INK, x, y, z, s, s, s);
     float a = z - s * .51f, b = s * .43f;
     plate(PAPER, LINE, x - b, y + s * .07f, a, x + b, y + s * .93f);
     for (int i = -2; i <= 2; ++i) line(FAINT, x + b * i * .4f, y + .07f * s, a, x + b * i * .4f, y + .93f * s, a);
     for (int i = -1; i <= 1; i += 2) beam(v(x - b * i, y + .08f * s, a), v(x + b * i, y + .92f * s, a), .027f * s);
+    if (scene.detail) {
+        for (int j = -1; j <= 1; j += 2)
+            for (int k = 0; k < 2; ++k)
+                dial(x + j * b * .84f, y + s * (.12f + k * .76f), a - .036f * s, .023f * s, SHADE, LINE, 0);
+        for (int i = -2; i <= 2; ++i)
+            line(FAINT, x + i * s * .15f, y + s + .002f, z - s * .48f, x + i * s * .15f, y + s + .002f,
+                 z + s * .48f);
+    }
 }
 static void post(float x, float z, float h) {
     bool metal = scene.region >= ABYSS;
@@ -149,6 +180,12 @@ static void pendant(float x, float z, float h, float drop) {
     drum(x, y - .55f, z, .18f, .37f, INK, 4);
     drum(x, y - .61f, z, .21f, .06f, INK, 4);
     line(INK, x, y - .61f, z, x, y - .77f, z);
+    if (scene.detail)
+        for (int j = 0; j < 8; ++j) {
+            float angle = j * PI / 4;
+            V a = polar(x, y - .18f, z, .195f, angle), b = polar(x, y - .55f, z, .195f, angle);
+            edge(INK, a, b);
+        }
 }
 static void arch(float x, float y, float z, float r, float thickness, int count) {
     for (int i = 0; i < count; ++i) {

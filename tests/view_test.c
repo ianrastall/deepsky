@@ -311,10 +311,6 @@ static void test_window_keys(void) {
     HWND hwnd = CreateWindowW(wc.lpszClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 1120, 680,
                               NULL, NULL, wc.hInstance, &st);
     assert(hwnd);
-    SendMessageW(hwnd, WM_KEYDOWN, VK_F8, 0);
-    assert(strstr(app->banner_note,"Classic illustrations"));
-    SendMessageW(hwnd, WM_KEYDOWN, VK_F8, 0);
-    assert(strstr(app->banner_note,"3D wireframes"));
     app->facing=1;
     app->pos_x=app->pos_y=0;
     uint64_t ticks=w->vm.world_ticks, rng=w->vm.rng_state;

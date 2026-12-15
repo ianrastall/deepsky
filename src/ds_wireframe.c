@@ -952,16 +952,8 @@ static void elevation(Plate p, const DsWorld *world, unsigned face, DsViewAnchor
     else landscape(&p, world->vm.space_ch[DS_SPCH_WATER]);
 }
 
-static bool classic;
-
-bool ds_toggle_illustrations(void) {
-    classic = !classic;
-    return classic;
-}
-
 void ds_view_close(void) {
     ds_room3d_close();
-    classic = false;
 }
 
 static bool render_scene(HDC target, RECT area, const DsWorld *world, double bearing, int grid_x, int grid_y, bool dark,
@@ -969,7 +961,7 @@ static bool render_scene(HDC target, RECT area, const DsWorld *world, double bea
     if (anchors) *anchors = (DsViewAnchors){0};
     int width = area.right - area.left, height = area.bottom - area.top;
     if (!world || !world->cur_space || width < 4 || height < 4) return false;
-    if (!classic && ds_room3d_draw(target,area,world,bearing,grid_x,grid_y,dark,anchors,exit_id,approach)) return true;
+    if (ds_room3d_draw(target,area,world,bearing,grid_x,grid_y,dark,anchors,exit_id,approach)) return true;
     bool moving = exit_id < world->exit_count;
     int factor = (int64_t)width * height <= (moving ? 400000 : 2400000) ? 2 : 1;
     int w = width * factor, h = height * factor;

@@ -17,7 +17,6 @@ typedef struct {
 } DsViewAnchors;
 
 void ds_resolve_2x(uint32_t *pixels, int width, int height);
-bool ds_toggle_illustrations(void);
 void ds_view_close(void);
 
 bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned facing, int x, int y, bool dark,

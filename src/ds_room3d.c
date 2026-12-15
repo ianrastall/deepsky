@@ -23,6 +23,7 @@ typedef struct {
     int width, height;
     uint32_t *pixels;
     size_t capacity;
+    GLuint room_lists;
     bool failed;
 } Surface;
 static Surface gpu;
@@ -30,6 +31,7 @@ static Surface gpu;
 void ds_room3d_close(void) {
     if (gpu.context) {
         if (wglGetCurrentContext() == gpu.context) {
+            if (gpu.room_lists) glDeleteLists(gpu.room_lists, 4);
             rlglClose();
             wglMakeCurrent(NULL, NULL);
         }
@@ -117,7 +119,7 @@ typedef struct {
     unsigned region;
     uint32_t seed;
     V door[DS_WORLD_MAX_EXITS], fixture;
-    bool gate, switched;
+    bool gate, switched, detail;
 } Room;
 static Room scene;
 
@@ -176,6 +178,62 @@ static void line(unsigned c, float x, float y, float z, float u, float m, float 
 
 #include "ds_architecture.inc"
 
+/* Keep one pair of display lists for the room view and one for thumbnails.
+ * Moving the camera only transforms the cached geometry. */
+typedef struct {
+    uint64_t room_seed, site_seed;
+    uint8_t region, kind, width, depth, water, fixture, dark, exit_count;
+    uint8_t exits[DS_WORLD_MAX_EXITS][3];
+} GeometryKey;
+static struct {
+    GeometryKey key;
+    V fixture;
+    bool valid;
+} geometry[2];
+
+static GLuint prepare_geometry(bool dark) {
+    const DsWorld *w = scene.w;
+    GeometryKey key;
+    memset(&key, 0, sizeof(key));
+    key.room_seed = w->cur_space->seed;
+    key.site_seed = w->cur_site->seed;
+    key.region = (uint8_t)scene.region;
+    key.kind = w->cur_space->space_kind;
+    key.width = w->cur_space->width;
+    key.depth = w->cur_space->depth;
+    key.water = w->vm.space_ch[DS_SPCH_WATER];
+    key.fixture = (uint8_t)(scene.gate | ((w->cur_mech != NULL) << 1) | (scene.switched << 2));
+    key.dark = dark;
+    key.exit_count = (uint8_t)w->exit_count;
+    for (unsigned i = 0; i < w->exit_count; ++i) {
+        key.exits[i][0] = (uint8_t)(ds_door_bearing(w, i) + 1);
+        key.exits[i][1] = w->exits[i].way;
+        key.exits[i][2] = (uint8_t)(w->exits[i].state | (w->exits[i].one_way << 4));
+    }
+    unsigned slot = scene.detail;
+    if (!gpu.room_lists) {
+        gpu.room_lists = glGenLists(4);
+        geometry[0].valid = geometry[1].valid = false;
+        if (!gpu.room_lists) return 0;
+    }
+    GLuint list = gpu.room_lists + slot * 2;
+    if (!geometry[slot].valid || memcmp(&key, &geometry[slot].key, sizeof(key))) {
+        for (int pass = 0; pass < 2; ++pass) {
+            scene.pass = pass;
+            glNewList(list + pass, GL_COMPILE);
+            rlBegin(pass ? RL_LINES : RL_TRIANGLES);
+            architecture();
+            rlEnd();
+            glEndList();
+        }
+        memcpy(&geometry[slot].key, &key, sizeof(key));
+        geometry[slot].fixture = scene.fixture;
+        geometry[slot].valid = true;
+    } else
+        scene.fixture = geometry[slot].fixture;
+    return list;
+}
+
 static POINT project(V pos, Matrix view, RECT area, float focal) {
     V p = Vector3Transform(pos, view);
     if (p.z >= -.1f) return (POINT){0};
@@ -193,6 +251,8 @@ bool ds_room3d_draw(HDC dc, RECT area, const DsWorld *w, double bearing, int x, 
     int aa = !moving && (int64_t)width * height <= 520000 ? 2 : 1;
     if (!init_surface(width * aa, height * aa)) return false;
     setup_room(w, dark);
+    scene.detail = (int64_t)width * height >= 42000;
+    GLuint list = prepare_geometry(dark);
     float angle = (float)bearing * PI * .5f;
     V dir = v(sinf(angle), 0, -cosf(angle));
     /* A turn pivots from inside the room. The step keys shift that position
@@ -227,15 +287,23 @@ bool ds_room3d_draw(HDC dc, RECT area, const DsWorld *w, double bearing, int x, 
     rlClearScreenBuffers();
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(1.0f, 2.0f);
-    rlBegin(RL_TRIANGLES);
-    architecture();
-    rlEnd();
+    if (list)
+        glCallList(list);
+    else {
+        rlBegin(RL_TRIANGLES);
+        architecture();
+        rlEnd();
+    }
     glDisable(GL_POLYGON_OFFSET_FILL);
     scene.pass = 1;
     rlSetLineWidth((float)aa);
-    rlBegin(RL_LINES);
-    architecture();
-    rlEnd();
+    if (list)
+        glCallList(list + 1);
+    else {
+        rlBegin(RL_LINES);
+        architecture();
+        rlEnd();
+    }
     if (anchors) {
         *anchors = (DsViewAnchors){0};
         for (unsigned i = 0; i < w->exit_count; ++i)

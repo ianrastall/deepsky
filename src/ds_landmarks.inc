@@ -18,6 +18,15 @@ static void passage3d(unsigned id, float x, float z) {
                 else
                     block(WASH, LINE, x, y - .1f, d, 2 * r, .18f, .15f);
             }
+            if (scene.detail) {
+                float ix = a - j * .035f;
+                for (int l = 0; l < 5; ++l) {
+                    float h = .19f + l * .105f;
+                    line(FAINT, ix, h, d + .13f, ix, h, d + .78f);
+                    if (l % 2) line(FAINT, ix, h, d + .39f, ix, h + .105f, d + .39f);
+                }
+                if (k > 0 && k % 2 == 0) block(PAPER, INK, ix, y - .47f, d + .34f, .12f, .28f, .20f);
+            }
         }
         block(WASH, INK, a + .12f * j, 0, z - .09f, .32f, y, .35f);
         for (int k = 0; k < 7; ++k)
@@ -43,6 +52,15 @@ static void passage3d(unsigned id, float x, float z) {
         else
             line(FAINT, x - r, .005f, t, x + r, .005f, t);
     }
+    if (scene.detail && !stair)
+        for (int j = -1; j <= 1; j += 2) {
+            line(LINE, x + j * .73f, .009f, z, x + j * .73f, .009f, end);
+            line(FAINT, x + j * .66f, .009f, z, x + j * .66f, .009f, end);
+            for (int k = 0; k < 12; ++k) {
+                float d = z + .22f + k * .32f;
+                line(LINE, x + j * .68f, .012f, d, x + j * .82f, .012f, d + .075f);
+            }
+        }
     if (shut) {
         plate(SHADE, INK, x - r, 0, z, x + r, y + .1f);
         for (int j = -5; j <= 5; ++j) line(LINE, x + j * .15f, 0, z, x + j * .15f, y, z);
@@ -51,6 +69,28 @@ static void passage3d(unsigned id, float x, float z) {
 }
 static void distant(float z);
 static void furnishings(float half, float z, int doors);
+
+/* Stamped iron, carved plaster and stone lintels share the same ink.
+ * These shallow cuts read as texture only in the full room view. */
+static void wall_relief(float x, float y, float z, float half) {
+    if (!scene.detail) return;
+    static const float profiles[][6] = {{0, .12f, .22f, .22f, .12f, 0},
+                                        {0, .09f, .17f, .24f, .34f, .34f},
+                                        {.05f, .05f, .13f, .23f, .13f, .05f},
+                                        {.03f, .16f, .09f, .21f, .12f, .25f}};
+    unsigned motif = (unsigned)((scene.w->cur_site->seed >> 8) + scene.wall) % _countof(profiles);
+    const float *profile = profiles[motif];
+    for (int j = -1; j <= 1; j += 2) {
+        for (unsigned i = 0; i < 5; ++i) {
+            float a = x + j * half * i / 5, b = x + j * half * (i + 1) / 5;
+            line(LINE, a, y + profile[i], z, b, y + profile[i + 1], z);
+            line(FAINT, a, y + profile[i] - .075f, z, b, y + profile[i + 1] - .075f, z);
+            if (i % 2 == 0) line(FAINT, b, y - .12f, z, b, y + profile[i + 1] - .08f, z);
+        }
+    }
+    dial(x, y, z - .008f, .12f, WASH, INK, motif + 3);
+}
+
 static void wall_panels(float half, float z, float h, const float *doors, int count) {
     if (scene.region == HARBOR || scene.region == ABYSS) return;
     float stops[2 * DS_WORLD_MAX_EXITS + 4] = {-half};
@@ -66,6 +106,7 @@ static void wall_panels(float half, float z, float h, const float *doors, int co
         float a = stops[i], b = stops[i + 1];
         if (i % 2) {
             plate(WASH, FAINT, a, 2.86f, z, b, h);
+            if (h > 3.55f) wall_relief((a + b) * .5f, 3.19f, z - .018f, .71f);
             continue;
         }
         if (window && a < px - 1.10f && b > px + 1.10f) {
@@ -142,6 +183,16 @@ static void elevation3d(float half, float depth, float h) {
         edge(LINE, point, v(0, h + 1.6f, 0));
         if (i % 2 == 0) beam(point, v(0, h + 1.56f, 0), .066f);
     }
+    if (scene.detail)
+        for (int i = 1; i <= 5; ++i) {
+            float t = i / 6.f;
+            float row = z * t, y = h + 1.6f * (1 - t) - .012f, span = half * t;
+            line(FAINT, -span, y, row, span, y, row);
+            for (int j = -3; j < 4; ++j) {
+                float offset = (j + (i % 2) * .5f) / 4;
+                line(FAINT, span * offset, y, row, half * (t + 1.f / 6) * offset, y - 1.6f / 6, row + z / 6);
+            }
+        }
     furnishings(half, z, count);
 }
 static void distant(float z) {
@@ -194,10 +245,27 @@ static void bookcase(float x, float z, float h, float width) {
             float s = .09f + .12f * noise(i + row * 17), top = .20f + .30f * noise(i + row * 22);
             block(i % 3 ? PAPER : SHADE, LINE, at + s * .5f, y + .08f, z - .27f, s - .016f, top, .32f);
             line(FAINT, at + .02f, y + .23f, z - .44f, at + s - .02f, y + .23f, z - .44f);
+            if (scene.detail && i % 3 != 1)
+                for (int j = 0; j < 3; ++j) {
+                    float spine = y + .22f + top * .42f + j * .023f;
+                    line(LINE, at + .022f, spine, z - .437f, at + s - .024f, spine, z - .437f);
+                }
             at += s;
         }
     }
     block(DEEP, INK, x, h - .16f, z - .16f, width + .18f, .18f, .49f);
+    if (scene.detail) {
+        for (int j = -1; j <= 1; j += 2) {
+            float end = x + j * (width * .5f - .036f);
+            block(WASH, LINE, end, .06f, z - .46f, .071f, h - .13f, .16f);
+            line(FAINT, end, .26f, z - .546f, end, h - .26f, z - .546f);
+        }
+        for (int j = -3; j <= 3; ++j) {
+            float a = x + j * width / 8;
+            frame(LINE, v(a - .038f, h - .13f, z - .412f), v(a, h - .047f, z - .412f),
+                  v(a + .038f, h - .13f, z - .412f), v(a, h - .16f, z - .412f));
+        }
+    }
 }
 static void control_panel(float x, float z) {
     block(SHADE, INK, x, 0, z, 1.5f, 2.7f, .5f);
@@ -216,15 +284,32 @@ static void control_panel(float x, float z) {
     }
     dial(x, y, zf - .046f, .13f, SHADE, INK, 0);
     block(scene.switched ? DEEP : PAPER, INK, x, .34f, z - .31f, .64f, .24f, .09f);
+    if (scene.detail) {
+        for (int j = -1; j <= 1; j += 2)
+            for (int k = 0; k < 8; ++k) dial(x + j * .63f, .34f + k * .27f, z - .285f, .027f, SHADE, INK, 0);
+        for (int i = 0; i < 36; ++i) {
+            float a = i * PI / 18;
+            edge(LINE, arc(x, y, zf - .018f, r * .93f, a), arc(x, y, zf - .018f, r * (i % 3 ? .98f : .87f), a));
+        }
+    }
     scene.fixture = world_point(v(x, .9f, z - .62f));
 }
 static void scope(float x, float z) {
     drum(x, 0, z, .62f, .2f, INK, 4);
     drum(x, .2f, z, .26f, 1.64f, INK, 3);
     V a = v(x - 1.0f, 1.62f, z - .45f), b = v(x + .68f, 3.13f, z + .21f);
-    beam(a, b, .20f);
-    beam(Vector3Lerp(a, b, .39f), b, .32f);
-    beam(Vector3Lerp(a, b, .82f), b, .39f);
+    tube(a, b, .19f, SHADE);
+    tube(Vector3Lerp(a, b, .39f), b, .30f, DEEP);
+    tube(Vector3Lerp(a, b, .84f), Vector3Lerp(a, b, 1.02f), .37f, DEEP);
+    if (scene.detail) {
+        for (int i = 0; i < 4; ++i) {
+            float t = .43f + i * .104f;
+            tube(Vector3Lerp(a, b, t), Vector3Lerp(a, b, t + .027f), .322f, SHADE);
+        }
+        tube(Vector3Lerp(a, b, 1.015f), Vector3Lerp(a, b, 1.035f), .30f, FAINT);
+        tube(Vector3Lerp(a, b, -.09f), Vector3Lerp(a, b, .04f), .126f, DEEP);
+        for (int i = 0; i < 3; ++i) drum(x, .35f + i * .21f, z, .31f, .055f, LINE, 3);
+    }
     for (int j = -1; j <= 1; j += 2) beam(v(x + j * .36f, 1.12f, z), v(x + j * .36f, 2.29f, z), .085f);
 }
 static void rig(float x, float z) {

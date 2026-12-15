@@ -500,7 +500,7 @@ static void draw_view(DsHudApp *app, const DsGfx *g, int l, int t, int r, int b)
         snprintf(line, sizeof(line), "%s   ·   ↑ through to %s", g_way_names[bearing],
                  app->world.exits[passage].dest_label);
     } else {
-        snprintf(line, sizeof(line), "%s   ·   %u ways      ← →  Turn      ↑ ↓  Step      F8  View",
+        snprintf(line, sizeof(line), "%s   ·   %u ways      ← →  Turn      ↑ ↓  Step",
                  g_way_names[bearing], app->world.exit_count);
         if (measure_text_w(g->dc, g->f_caps, line) > left - l - sc(g, 16))
             snprintf(line, sizeof(line), "%s   ← → Turn   ↑ ↓ Step", g_way_names[bearing]);
@@ -1746,16 +1746,6 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 wp == VK_OEM_4 || wp == VK_OEM_6 || wp == VK_OEM_COMMA || wp == VK_OEM_PERIOD || ctrl)
                 app->scroll = 0;
             if (wp == VK_F11) { toggle_fullscreen(hwnd, st); return 0; }
-            if (wp == VK_F8) {
-                if (!(lp & (1L << 30))) {
-                    bool classic = ds_toggle_illustrations();
-                    snprintf(app->banner_note, sizeof(app->banner_note), "%s   ·   F8 switches views",
-                             classic ? "Classic illustrations" : "3D wireframes");
-                    app->hit_count = 0;
-                    InvalidateRect(hwnd, NULL, FALSE);
-                }
-                return 0;
-            }
             if (wp == VK_F9)  {
                 st->gfx.dark_mode = !st->gfx.dark_mode;
                 st->gfx.th = st->gfx.dark_mode ? &g_theme_dark : &g_theme_parchment;

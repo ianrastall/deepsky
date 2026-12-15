@@ -68,7 +68,6 @@ Choose a doorway and the camera takes the shortest turn toward it, then moves do
 | **H**, **F** | Check the hull and launch options or request fuel at a port. |
 | **F1–F5**, **Ctrl+D** | View a companion's sheet or request a random drop. |
 | **Enter** / **Esc** in a prompt | Confirm or cancel a flight, fuel purchase or random drop. |
-| **F8** | Switch between 3D wireframes and the classic colored illustrations. |
 | **F9**, **F11**, **Ctrl +/−** | Switch theme, toggle fullscreen, or adjust interface scale. |
 | **Ctrl+0** | Return to the default text size. |
 | **Wheel**, **PgUp** / **PgDn** | Scroll long tables in the Record and Character pages. |
@@ -78,7 +77,7 @@ See the [dark tables](docs/tables.png), [expanded observatory](docs/observatory.
 
 ## Room illustration guide
 
-All drawing data compiles into the game. The 3D renderer uses raylib's rlgl and raymath modules. Their source and license are in [third_party/raylib](third_party/raylib). It uses Windows OpenGL and falls back to classic illustrations if the graphics context is unavailable. The screenshots below show the classic illustrations.
+All drawing data compiles into the game. The 3D renderer uses raylib's rlgl and raymath modules. Their source and license are in [third_party/raylib](third_party/raylib). The renderer caches the current room's geometry and uses simpler geometry for the small map previews. Outdoor scenes and Windows systems without an OpenGL context use the illustration renderer. The screenshots below show that illustration style.
 
 | Clock gallery | Conservatory |
 | --- | --- |
