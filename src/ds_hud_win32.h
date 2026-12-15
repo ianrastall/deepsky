@@ -59,6 +59,15 @@ typedef struct {
 } DsLockUi;
 
 typedef struct {
+    uint64_t start;
+    uint32_t elapsed, turn_ms;
+    int      quarters;
+    uint8_t  exit_id;
+    bool     active;
+    DsHitRect viewport;
+} DsWalk;
+
+typedef struct {
     DsWorld    world;
 
     uint8_t    focused_hero;
@@ -72,6 +81,8 @@ typedef struct {
     uint8_t    facing;
     bool       expanded;
     uint8_t    hover_kind, hover_param;
+    uint8_t    focus_kind, focus_param;
+    DsWalk     walk;
     int        scroll, scroll_max;
     DsLockUi   lock_ui;
     char       banner_note[192];

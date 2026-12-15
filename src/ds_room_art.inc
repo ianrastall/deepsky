@@ -1,7 +1,7 @@
 /* Private drawing vocabulary for ds_wireframe.c. A local origin keeps the
  * same piece usable in the foreground, in an alcove, or in a smaller bay. */
 static Plate local_plate(const Plate *p, double x, double y, double scale) {
-    POINT o = point(p, x, y);
+    POINT o = flat_point(p, x, y);
     Plate q = *p;
     q.cx = o.x;
     q.cy = o.y;
@@ -211,7 +211,7 @@ static void specimen(Plate *p) {
 }
 
 /* A fixed vocabulary of drawing operations, with bounded repeats. */
-enum { BLOCK, ROUND, STROKE, PANEL, PAIR = 8 };
+enum { BLOCK, ROUND, STROKE, PANEL, SPOKES, STUDS, PETALS, GEAR, PAIR = 8 };
 typedef struct {
     uint8_t op, fill, edge;
     int16_t x, y, a, b, c, d, e, f;
@@ -233,9 +233,7 @@ typedef struct {
 #include "ds_room_data.inc"
 #undef SHAPE
 
-static void floor_piece(Plate *p, unsigned id, double x, double y, double s) {
-    if (id >= sizeof(props) / sizeof(props[0])) return;
-    const Prop *piece = &props[id];
+static void draw_piece(Plate *p, const Prop *piece, double x, double y, double s) {
     Plate q = local_plate(p, x, y, s);
     if (piece->draw) piece->draw(&q);
     for (size_t i = 0; i < piece->count; ++i) {
@@ -259,10 +257,35 @@ static void floor_piece(Plate *p, unsigned id, double x, double y, double s) {
                     quad(&q, fill, edge, u, v, side * (m->a + dx), m->b + dy, side * (m->c + dx), m->d + dy,
                          side * (m->e + dx), m->f + dy);
                     break;
+                case GEAR:
+                    cog(&q, u, v, m->a, m->c, m->d * PI / 180);
+                    break;
+                case STUDS:
+                    if (q.scale * m->b >= .75) bolts(&q, u, v, m->a, m->c, m->b, fill);
+                    break;
+                case SPOKES:
+                case PETALS:
+                    for (int j = 0; j < m->c; ++j) {
+                        double angle = 2 * PI * j / m->c + m->d * PI / 180;
+                        double a = cos(angle), b = sin(angle);
+                        if ((m->op & ~PAIR) == SPOKES)
+                            line(&q, edge, u + m->a * a, v + m->a * b, u + m->b * a, v + m->b * b);
+                        else {
+                            double mid = (m->a + m->b) * .5;
+                            quad(&q, fill, edge, u + m->a * a, v + m->a * b,
+                                 u + mid * a - m->e * b, v + mid * b + m->e * a,
+                                 u + m->b * a, v + m->b * b, u + mid * a + m->e * b, v + mid * b - m->e * a);
+                        }
+                    }
+                    break;
                 }
             }
         }
     }
+}
+
+static void floor_piece(Plate *p, unsigned id, double x, double y, double s) {
+    if (id < _countof(props)) draw_piece(p, &props[id], x, y, s);
 }
 
 /* New light silhouettes share the hanging lamp's attachment point. */

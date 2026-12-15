@@ -198,12 +198,58 @@ static void reset_lock_ui(DsHudApp *app) {
     for (int i = 0; i < 4; ++i) app->lock_ui.blank_vals[i] = -1;
 }
 
-static void travel(DsHudApp *app, uint32_t idx) {
+enum { WALK_TIMER = 1, APPROACH_MS = 680 };
+
+static void arrive(DsHudApp *app, uint32_t idx) {
     if (ds_world_travel_exit(&app->world, idx, app->banner_note, sizeof(app->banner_note))) {
         reset_lock_ui(app);
         app->pos_x = app->pos_y = 0;
         app->hit_count = 0;
     }
+}
+
+static void advance_walk(DsHudApp *app, uint64_t now) {
+    DsWalk *walk = &app->walk;
+    if (!walk->active) return;
+    uint64_t elapsed = now - walk->start;
+    if (elapsed < walk->turn_ms + APPROACH_MS) {
+        walk->elapsed = (uint32_t)elapsed;
+        return;
+    }
+    walk->active = false;
+    app->facing = (uint8_t)((app->facing + walk->quarters + 4) % 4);
+    arrive(app, walk->exit_id);
+}
+
+static void travel(DsHudApp *app, uint32_t idx) {
+    if (app->walk.active || idx >= app->world.exit_count) return;
+    const DsExitView *e = &app->world.exits[idx];
+    int target = ds_door_bearing(&app->world, idx);
+    if (target < 0 || e->state == 1 || e->state == 2) {
+        arrive(app, idx);
+        return;
+    }
+    int turns = (target + 4 - app->facing) % 4;
+    if (turns == 3) turns = -1;
+    app->walk = (DsWalk){.start = GetTickCount64(), .quarters = turns, .exit_id = (uint8_t)idx,
+                         .active = true, .turn_ms = turns == 2 ? 1040u : turns ? 620u : 0u};
+    app->left_tab = DS_LTAB_VIEW;
+    app->hit_count = 0;
+    snprintf(app->banner_note, sizeof(app->banner_note), "Moving to %s    ·    Esc to skip", e->dest_label);
+}
+
+static double ease(double t) { return t * t * (3 - 2 * t); }
+
+static bool draw_walk(HDC dc, RECT area, const DsHudApp *app, bool dark) {
+    const DsWalk *walk = &app->walk;
+    double bearing = app->facing, approach = 0;
+    if (walk->elapsed < walk->turn_ms)
+        bearing += walk->quarters * ease((double)walk->elapsed / walk->turn_ms);
+    else {
+        bearing += walk->quarters;
+        approach = ease((double)(walk->elapsed - walk->turn_ms) / APPROACH_MS);
+    }
+    return ds_wireframe_walk(dc, area, &app->world, bearing, app->pos_y, dark, walk->exit_id, approach);
 }
 
 static void travel_to_port(DsHudApp *app) {
@@ -289,7 +335,14 @@ static void toggle_view(DsHudApp *app) {
 }
 
 static bool is_hot(const DsHudApp *app, unsigned kind, unsigned id) {
+    if (app->focus_kind) return app->focus_kind == kind && app->focus_param == id;
+    if (app->walk.active) return kind == DS_HIT_EXIT && id == app->walk.exit_id;
     return app->hover_kind == kind && app->hover_param == id;
+}
+
+static const char *exit_key(unsigned id) {
+    static const char *keys[] = {"5","6","7","8","9","0"};
+    return id < _countof(keys) ? keys[id] : "›";
 }
 
 static COLORREF choice_color(const DsGfx *g, int kind) {
@@ -308,7 +361,8 @@ static void scene_marker(DsHudApp *app, const DsGfx *g, RECT area, POINT pt, uin
     int l = x - radius, r = x + radius, t = y - radius, b = y + radius;
     if (t < area.top || b > area.bottom) return;
     char number[8];
-    snprintf(number, sizeof(number), "%u", id + (kind == DS_HIT_ACTION ? 1 : 5));
+    if (kind == DS_HIT_EXIT) strcpy(number, exit_key(id));
+    else snprintf(number, sizeof(number), "%u", id + 1u);
     COLORREF ink = choice_color(g, kind), paper = g->th->bg_alt;
     draw_rect(g->dc, l, t, r, b, hot ? paper : ink);
     draw_frame(g->dc, l, t, r, b, hot ? ink : paper, sc(g, 2));
@@ -322,13 +376,16 @@ static void draw_view(DsHudApp *app, const DsGfx *g, int l, int t, int r, int b)
     RECT area = {l, t, r, b - bar};
     DsViewAnchors anchors;
     bool marked = !app->expanded && !app->lock_ui.active && area.bottom - t >= sc(g, 104);
-    if (!ds_wireframe_scene(g->dc, area, &app->world, app->facing, app->pos_y, g->dark_mode,
+    if (app->walk.active) {
+        app->walk.viewport = (DsHitRect){l, t, r, area.bottom};
+        draw_walk(g->dc, area, app, g->dark_mode);
+    } else if (!ds_wireframe_scene(g->dc, area, &app->world, app->facing, app->pos_y, g->dark_mode,
                             marked ? &anchors : NULL)) {
         draw_rect(g->dc, l, t, r, area.bottom, th->bg_alt);
     } else if (marked) {
         scene_marker(app, g, area, anchors.inspect, DS_HIT_ACTION, 0);
         scene_marker(app, g, area, anchors.lock, DS_HIT_ACTION, 2);
-        for (uint8_t i = 0; i < app->world.exit_count && i < 4; ++i)
+        for (uint8_t i = 0; i < app->world.exit_count; ++i)
             scene_marker(app, g, area, anchors.exits[i], DS_HIT_EXIT, i);
     }
     draw_frame(g->dc, l, t, r, area.bottom, th->border, 1);
@@ -377,7 +434,7 @@ static void draw_expanded(DsHudApp *app, const DsGfx *g, int width, int height) 
         bool ahead=e->way==app->facing;
         draw_rect(g->dc,x,top,right,bot,ahead ? th->tab_act : th->ribbon);
         char key[12]="";
-        if (i<4) snprintf(key,sizeof(key),"[%d]  ",i+5);
+        if (i<6) snprintf(key,sizeof(key),"[%s]  ",exit_key(i));
         if (e->to_body_id!=DS_NONE_U16)
             snprintf(line,sizeof(line),"%s%u fuel  ·  %u ticks",key,e->fuel_cost,e->travel_ticks);
         else
@@ -594,8 +651,8 @@ static void draw_masthead(const DsGfx *g, const DsWorld *w, int width, int t, in
     end = x + measure_text_w(dc, g->f_h2, place) + sc(g, 8);
     draw_text_u8(dc, g->f_h2, cream, x, t, end, b, fmt, place);
     const char *keys[] = {
-        "1–8  Choose     F1–F5  Party     Ctrl+S  Save     F9  Theme     Ctrl +/−  Zoom     F11  Fullscreen",
-        "1–8  Choose     F9  Theme     Ctrl +/−  Zoom     F11  Fullscreen", "F9  Theme     Ctrl +/−  Zoom"};
+        "Digits  Choose     Tab  Select     Enter  Confirm     F1–F5  Party     Ctrl+S  Save     F9  Theme     F11  Fullscreen",
+        "Digits  Choose     Tab  Select     Enter  Confirm     F9  Theme     Ctrl +/−  Zoom", "Tab  Select     Enter  Confirm"};
     for (int i = 0; i < 3; ++i) {
         if (width - pad - end < measure_text_w(dc, g->f_caps, keys[i])) continue;
         draw_text_u8(dc, g->f_caps, cream, end, t, width - pad, b, fmt | DT_RIGHT, keys[i]);
@@ -629,10 +686,10 @@ static void choice(DsHudApp *app, const DsGfx *g, int l, int t, int r, int b, ui
         strcpy(key, "F");
     else if (kind == DS_HIT_PORT)
         strcpy(key, "P");
-    else if (id >= 4)
-        strcpy(key, "›");
+    else if (kind == DS_HIT_EXIT)
+        strcpy(key, exit_key(id));
     else
-        snprintf(key, sizeof(key), "%u", id + (kind == DS_HIT_ACTION ? 1 : 5));
+        snprintf(key, sizeof(key), "%u", id + 1u);
     draw_rect(g->dc, l, t, r, b, hot ? color : th->bg_alt);
     draw_rect(g->dc, l, t, l + badge, b, hot ? th->bg_alt : color);
     draw_frame(g->dc, l, t, r, b, color, hot ? sc(g, 3) : 1);
@@ -962,7 +1019,7 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
         draw_rect(dc, lx, y, lr, y + dhdr_h, th->ribbon);
         draw_text_u8(dc, g->f_caps, th->accent, lx + sc(g, 8), y, lr - sc(g, 8), y + dhdr_h,
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                     "Site lock     Tab  Scope     Enter  Submit     Esc  Back");
+                     "1–8  Pick     Tab  Scope     Enter  Submit     Esc  Back");
         y += dhdr_h + sc(g, 8);
 
         int sub_w = sc(g, 112), box_h = sc(g, 32);
@@ -996,8 +1053,10 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
             bool sel = (lu->blank_vals[0] == (int32_t)cands[i]);
             draw_rect(dc, px, y0, px + pw, y0 + btn_h, sel ? th->tab_act : th->row_alt);
             draw_frame(dc, px, y0, px + pw, y0 + btn_h, sel ? th->accent : th->border, 1);
+            char candidate[112];
+            snprintf(candidate, sizeof(candidate), "%u  %s", i + 1, ds_world_term_name(w, cands[i]));
             draw_text_u8(dc, g->f_body_bold, th->ink, px + sc(g, 4), y0, px + pw - sc(g, 4), y0 + btn_h,
-                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, ds_world_term_name(w, cands[i]));
+                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, candidate);
             add_hit(app, px, y0, px + pw, y0 + btn_h, DS_HIT_LOCK_PICK, 0u, (uint16_t)cands[i]);
         }
         int sy_msg = footer_y - sc(g, 26);
@@ -1434,6 +1493,8 @@ static const DsHitRect *hit_at(const DsHudApp *app, int x, int y) {
 }
 
 static void handle_click(DsHudApp *app, int x, int y) {
+    if (app->walk.active) return;
+    app->focus_kind = DS_HIT_NONE;
     const DsHitRect *h = hit_at(app,x,y);
     if (h) {
         app->hover_kind = DS_HIT_NONE;
@@ -1474,6 +1535,89 @@ static void handle_click(DsHudApp *app, int x, int y) {
     }
 }
 
+/* Traverse logical choices once, even when an exit also has a map cell and a marker. */
+static void select_choice(DsHudApp *app, int direction) {
+    const DsWorld *w = &app->world;
+    int actions = app->expanded ? 0 : 4;
+    bool fuel = !app->expanded && ds_world_at_port(w);
+    bool port = !app->expanded && !fuel && w->planet.body_id == 0 && app->right_page == DS_RPAGE_HULL &&
+                ds_world_port_ticks(&app->world) != UINT32_MAX;
+    int end = actions + (int)w->exit_count;
+    int count = end + fuel + port;
+    if (!count) return;
+    int n = direction > 0 ? -1 : 0;
+    if (app->focus_kind == DS_HIT_ACTION) n = app->focus_param;
+    else if (app->focus_kind == DS_HIT_EXIT) n = actions + app->focus_param;
+    else if (app->focus_kind) n = end;
+    n = (n + count + direction) % count;
+    app->focus_kind = n < actions ? DS_HIT_ACTION : n < end ? DS_HIT_EXIT : fuel ? DS_HIT_REFUEL : DS_HIT_PORT;
+    app->focus_param = (uint8_t)(n < actions ? n : n < end ? n - actions : 0);
+}
+
+static bool choice_key(DsHudApp *app, WPARAM key, bool shift, bool repeat) {
+    if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) key = key - VK_NUMPAD0 + '0';
+    bool digit = key >= '0' && key <= '9';
+    int arrow = key == VK_LEFT || key == VK_UP ? -1 : key == VK_RIGHT || key == VK_DOWN ? 1 : 0;
+    if (app->lock_ui.active) {
+        DsLockUi *lu = &app->lock_ui;
+        const DsWorld *w = &app->world;
+        if (repeat && !arrow) return true;
+        if (key == VK_ESCAPE) lu->active = false;
+        else if (key == VK_TAB) {
+            lu->all_ledger = !lu->all_ledger;
+            lu->blank_vals[0] = -1;
+            lu->status_msg[0] = 0;
+        } else if (key == VK_RETURN)
+            ds_world_submit_lock(&app->world, lu->blank_vals, 1u, lu->status_msg, sizeof(lu->status_msg));
+        else if ((digit || arrow) && w->cur_lock) {
+            uint32_t ids[8];
+            int count = (int)ds_world_collect_candidates(w, w->cur_lock->blanks[0].kind, lu->all_ledger, ids, 8);
+            int index = (int)key - '1';
+            if (arrow && count) {
+                index = arrow > 0 ? 0 : count - 1;
+                for (int i = 0; i < count; ++i)
+                    if ((int32_t)ids[i] == lu->blank_vals[0]) index = (i + arrow + count) % count;
+            }
+            if (index >= 0 && index < count) {
+                lu->blank_vals[0] = (int32_t)ids[index];
+                lu->status_msg[0] = 0;
+            }
+        }
+        return true;
+    }
+    if (key == VK_TAB || (arrow && app->focus_kind)) {
+        select_choice(app, arrow ? arrow : shift ? -1 : 1);
+        return true;
+    }
+    if (repeat && (digit || key == VK_RETURN)) return true;
+    uint8_t kind = app->focus_kind, id = app->focus_param;
+    app->focus_kind = DS_HIT_NONE;
+    if (key == VK_ESCAPE && kind) return true;
+    if (key == VK_RETURN) {
+        if (!kind) select_choice(app, 1);
+        else if (kind == DS_HIT_ACTION) run_space_action(app, id);
+        else if (kind == DS_HIT_EXIT) travel(app, id);
+        else if (kind == DS_HIT_REFUEL) refuel(app);
+        else if (kind == DS_HIT_PORT) travel_to_port(app);
+        return true;
+    }
+    if (!digit) return false;
+    uint8_t idx = key == '0' ? 9 : (uint8_t)(key - '1');
+    if (idx < 4) app->expanded = false;
+    run_space_action(app, idx);
+    return true;
+}
+
+static void start_walk_timer(HWND hwnd, DsHudApp *app) {
+    if (app->walk.active && !SetTimer(hwnd, WALK_TIMER, 16, NULL))
+        advance_walk(app, UINT64_MAX);
+}
+
+static RECT walk_area(const DsHudApp *app) {
+    const DsHitRect *v = &app->walk.viewport;
+    return (RECT){v->left, v->top, v->right, v->bottom};
+}
+
 static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     DsWinState *st = (DsWinState *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 
@@ -1500,9 +1644,24 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_ERASEBKGND:
             return 1;
+        case WM_TIMER:
+            if (st && wp == WALK_TIMER && st->app.walk.active) {
+                advance_walk(&st->app, GetTickCount64());
+                RECT area = walk_area(&st->app);
+                if (!st->app.walk.active) KillTimer(hwnd, WALK_TIMER);
+                InvalidateRect(hwnd, st->app.walk.active && !IsRectEmpty(&area) ? &area : NULL, FALSE);
+            }
+            return 0;
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
+            if (st && st->app.walk.active) {
+                RECT area = walk_area(&st->app);
+                if (EqualRect(&area, &ps.rcPaint) && draw_walk(hdc, area, &st->app, st->gfx.dark_mode)) {
+                    EndPaint(hwnd, &ps);
+                    return 0;
+                }
+            }
             RECT rc; GetClientRect(hwnd, &rc);
             int w = rc.right - rc.left, h = rc.bottom - rc.top;
             if (st && w > 0 && h > 0) {
@@ -1521,14 +1680,14 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (st) st->app.scroll = 0;
             return 0;
         case WM_MOUSEWHEEL:
-            if (st && st->app.scroll_max) {
+            if (st && !st->app.walk.active && st->app.scroll_max) {
                 scroll_rows(&st->app, GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1);
                 InvalidateRect(hwnd,NULL,FALSE);
             }
             return 0;
         case WM_MOUSEMOVE:
         case WM_MOUSELEAVE:
-            if (st) {
+            if (st && !st->app.walk.active) {
                 DsHudApp *app = &st->app;
                 const DsHitRect *hit = msg == WM_MOUSEMOVE ?
                     hit_at(app, (int)(short)LOWORD(lp), (int)(short)HIWORD(lp)) : NULL;
@@ -1536,7 +1695,7 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 uint8_t kind = hit && (hit->kind==DS_HIT_EXIT || hit->kind==DS_HIT_ACTION ||
                                        hit->kind==DS_HIT_REFUEL || hit->kind==DS_HIT_PORT) ? hit->kind : DS_HIT_NONE;
                 uint8_t id = kind ? hit->param0 : 0;
-                if (!is_hot(app,kind,id)) {
+                if (app->hover_kind != kind || app->hover_param != id) {
                     if (kind && !app->hover_kind) {
                         TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, hwnd, 0 };
                         TrackMouseEvent(&track);
@@ -1548,19 +1707,32 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_LBUTTONDOWN:
-            if (st) { handle_click(&st->app, (int)(short)LOWORD(lp), (int)(short)HIWORD(lp)); InvalidateRect(hwnd, NULL, FALSE); }
+            if (st && !st->app.walk.active) {
+                SetFocus(hwnd);
+                handle_click(&st->app, (int)(short)LOWORD(lp), (int)(short)HIWORD(lp));
+                start_walk_timer(hwnd, &st->app);
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
             return 0;
         case WM_KEYDOWN: {
             if (!st) return 0;
             DsHudApp *app = &st->app;
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            if (wp == VK_SHIFT || wp == VK_CONTROL) return 0;
+            if (app->walk.active) {
+                if (wp != VK_ESCAPE && !(ctrl && wp == 'S')) return 0;
+                advance_walk(app, UINT64_MAX);
+                KillTimer(hwnd, WALK_TIMER);
+                InvalidateRect(hwnd, NULL, FALSE);
+                if (wp == VK_ESCAPE) return 0;
+            }
             app->hover_kind = DS_HIT_NONE;
             if (wp == VK_PRIOR || wp == VK_NEXT) {
                 scroll_rows(app,wp == VK_PRIOR ? -3 : 3);
                 InvalidateRect(hwnd,NULL,FALSE);
                 return 0;
             }
-            if ((wp >= 'A' && wp <= 'Z') || (wp >= '1' && wp <= '8') ||
+            if ((wp >= 'A' && wp <= 'Z') || (wp >= '0' && wp <= '9') || (wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9) ||
                 (wp >= VK_F1 && wp <= VK_F5) || wp == VK_ESCAPE || wp == VK_SPACE ||
                 wp == VK_OEM_4 || wp == VK_OEM_6 || wp == VK_OEM_COMMA || wp == VK_OEM_PERIOD || ctrl)
                 app->scroll = 0;
@@ -1600,16 +1772,15 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (ctrl && wp == 'D') {
+                app->focus_kind = DS_HIT_NONE;
                 reset_lock_ui(app);
                 ds_world_random_drop(&app->world, app->banner_note, sizeof(app->banner_note));
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
-            if (app->lock_ui.active) {
-                if (wp == VK_ESCAPE)      app->lock_ui.active = false;
-                else if (wp == VK_TAB)    app->lock_ui.all_ledger = !app->lock_ui.all_ledger;
-                else if (wp == VK_RETURN) ds_world_submit_lock(&app->world, app->lock_ui.blank_vals, 1u,
-                                                               app->lock_ui.status_msg, sizeof(app->lock_ui.status_msg));
+            if (ctrl) return 0;
+            if (choice_key(app, wp, (GetKeyState(VK_SHIFT) & 0x8000) != 0, (lp & (1L << 30)) != 0)) {
+                start_walk_timer(hwnd, app);
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
@@ -1651,9 +1822,6 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case VK_DOWN:  if (app->pos_y <  4) app->pos_y++; app->left_tab = DS_LTAB_VIEW; break;
                 case VK_LEFT:  app->facing = (uint8_t)((app->facing + 3u) & 3u); app->left_tab = DS_LTAB_VIEW; break;
                 case VK_RIGHT: app->facing = (uint8_t)((app->facing + 1u) & 3u); app->left_tab = DS_LTAB_VIEW; break;
-                case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8':
-                    if (!(lp & (1L << 30))) run_space_action(app, (uint8_t)(wp - '1'));
-                    break;
                 default: break;
             }
             InvalidateRect(hwnd, NULL, FALSE);

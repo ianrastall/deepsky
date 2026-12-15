@@ -27,9 +27,13 @@ typedef enum {
     N_COLORS
 } Tone;
 
+typedef struct { Tone pen, brush; } Selection;
+
 typedef struct {
     HDC dc;
+    Selection *selected;
     int cx, cy;
+    double focal, horizon, yaw_sin, yaw_cos;
     double scale, half_w, half_h, step;
     HPEN pen[N_COLORS];
     HBRUSH brush[N_COLORS];
@@ -51,22 +55,44 @@ static unsigned pick(Plate *p, unsigned n) {
     return (p->seed >> 8) % n;
 }
 
-static POINT point(const Plate *p, double x, double y) {
+static POINT flat_point(const Plate *p, double x, double y) {
     POINT pt = {(LONG)lround(p->cx + x * p->scale), (LONG)lround(p->cy + y * p->scale)};
     return pt;
 }
 
+/* Rotate rays from the two adjacent elevations about the same eye. The
+ * viewport clips each elevation at its 45-degree corner. Keep local prop
+ * origins in the original plane until all their marks have been placed. */
+static POINT point(const Plate *p, double x, double y) {
+    if (!p->yaw_sin) return flat_point(p, x, y);
+    double f = p->focal, dx = p->cx + x * p->scale - f;
+    double z = f * p->yaw_cos + dx * p->yaw_sin;
+    double k = f / fmax(z, .1 * f);
+    return (POINT){(LONG)lround(f + (dx * p->yaw_cos - f * p->yaw_sin) * k),
+                   (LONG)lround(p->horizon + (p->cy + y * p->scale - p->horizon) * k)};
+}
+
+static void select_ink(Plate *p, Tone edge, Tone fill) {
+    if (edge != p->selected->pen) {
+        SelectObject(p->dc, p->pen[edge]);
+        p->selected->pen = edge;
+    }
+    if (fill != N_COLORS && fill != p->selected->brush) {
+        SelectObject(p->dc, p->brush[fill]);
+        p->selected->brush = fill;
+    }
+}
+
 static void line(Plate *p, Tone c, double x, double y, double u, double v) {
     POINT pts[] = {point(p, x, y), point(p, u, v)};
-    SelectObject(p->dc, p->pen[c]);
+    select_ink(p, c, N_COLORS);
     Polyline(p->dc, pts, 2);
 }
 
 static void quad(Plate *p, Tone fill, Tone edge, double x, double y, double a, double b, double c, double d,
                  double e, double f) {
     POINT pts[] = {point(p, x, y), point(p, a, b), point(p, c, d), point(p, e, f)};
-    SelectObject(p->dc, p->pen[edge]);
-    SelectObject(p->dc, p->brush[fill]);
+    select_ink(p, edge, fill);
     Polygon(p->dc, pts, 4);
 }
 
@@ -75,9 +101,18 @@ static void box(Plate *p, Tone fill, Tone edge, double x, double y, double w, do
 }
 
 static void oval(Plate *p, Tone fill, Tone edge, double x, double y, double rx, double ry) {
+    select_ink(p, edge, fill);
+    if (p->yaw_sin && (rx > 4 || ry > 4)) {
+        POINT pts[32];
+        int n = rx + ry > 64 ? 32 : 16;
+        for (int i = 0; i < n; ++i) {
+            double a = i * 2 * PI / n;
+            pts[i] = point(p, x + rx * cos(a), y + ry * sin(a));
+        }
+        Polygon(p->dc, pts, n);
+        return;
+    }
     POINT a = point(p, x - rx, y - ry), b = point(p, x + rx, y + ry);
-    SelectObject(p->dc, p->pen[edge]);
-    SelectObject(p->dc, p->brush[fill]);
     Ellipse(p->dc, a.x, a.y, b.x + 1, b.y + 1);
 }
 
@@ -394,6 +429,44 @@ static void passage(Plate *p, double x, bool shut, bool stair, unsigned style) {
     }
 }
 
+/* At close range the joints, lamps and fluting lead the eye down the
+ * passage. Skip subpixel work in the small previews on the survey plan. */
+static void threshold(Plate *p, double x, unsigned style, unsigned motif) {
+    if (p->scale < .6) return;
+    Tone enamel = (Tone[]){JADE, FOAM, RUST, BRASS}[motif % 4];
+    for (int side = -1; side <= 1; side += 2) {
+        double post = x + side * (style ? 68 : 78);
+        if (style != 2) {
+            for (int j = -1; j <= 1; ++j) line(p, MID, post + j * 4, -30, post + j * 4, 94);
+            box(p, enamel, INK, post - 8, 77, 16, 12);
+            disc(p, BRASS, INK, post, 83, 3);
+        }
+        for (int k = 0; k < 4; ++k) {
+            double s = pow(style ? .68 : .71, k);
+            if (s * p->scale < .48) break;
+            double next = style ? .68 : .71;
+            double u = x + side * (style ? 59 : 63) * s;
+            double v = x + side * (style ? 77 : 69) * s * next;
+            for (int j = -1; j <= 3; ++j) {
+                double y = j * 33 * s;
+                line(p, MID, u, y, v, y * next);
+            }
+            if (k % 2 == 0) {
+                box(p, enamel, INK, u - 4 * s, -21 * s, 8 * s, 32 * s);
+                box(p, GLOW, INK, u - 2 * s, -17 * s, 4 * s, 24 * s);
+            }
+            line(p, INK, x + side * 43 * s, 150 * s, x + side * 43 * s * next, 150 * s * next);
+        }
+    }
+    double y = style ? -111 : -120;
+    disc(p, enamel, EDGE, x, y, 13);
+    for (unsigned i = 0; i < 4 + motif % 5; ++i) {
+        double a = i * 2 * PI / (4 + motif % 5);
+        line(p, GLOW, x, y, x + 10 * cos(a), y + 10 * sin(a));
+    }
+    disc(p, BRASS, INK, x, y, 4);
+}
+
 /* Inverse-distance projection. A step changes the near bays more than the
  * far wall. Steps are bounded independently of the values in older saves. */
 static double zscale(const Plate *p, double z) {
@@ -577,6 +650,28 @@ static bool current_switch(const DsWorld *w) {
     return w->cur_mech->init_state != 0;
 }
 
+int ds_door_bearing(const DsWorld *w, unsigned id) {
+    if (!w->cur_level || id >= w->exit_count || w->exits[id].to_body_id != DS_NONE_U16) return -1;
+    unsigned way = w->exits[id].way;
+    if (way < 4) return (int)way;
+    if (way > 5) return -1;
+    /* Stairs occupy the first spare wall after the port window or machinery. */
+    bool busy[4] = {0};
+    for (unsigned i = 0; i < w->exit_count; ++i) {
+        unsigned dir = w->exits[i].way;
+        if (dir < 4) busy[dir] = true;
+    }
+    bool reserve = ds_world_at_port(w) || w->cur_mech || w->cur_space->space_kind == 6 ||
+                   (w->cur_lock && w->cur_lock->level_id == w->cur_space->level_id &&
+                    w->cur_lock->space_id == w->cur_space->space_id);
+    for (int i = 0; i < 4; ++i) {
+        if (busy[i]) continue;
+        if (!reserve) return i;
+        reserve = false;
+    }
+    return -1;
+}
+
 static void hall(Plate *p, const DsWorld *w, unsigned face, DsViewAnchors *anchors) {
     const DsExitView *ways[4] = {0};
     const DsExitView *front[2] = {0};
@@ -609,7 +704,7 @@ static void hall(Plate *p, const DsWorld *w, unsigned face, DsViewAnchors *ancho
     const RoomStyle *style = &styles[((level >> 12) + 1 + room) % (sizeof(styles) / sizeof(styles[0]))];
     unsigned roof = port ? 0 : p->metal ? 2 : (level % 3 + room / 2) % 3;
     unsigned light = port ? 0 : style->light;
-    unsigned feature = (style->feature + 3 * free_wall) % 6;
+    unsigned feature = (style->feature + 5 * free_wall) % (6 + _countof(wall_pieces));
     bool wide = false;
     bool lit = !p->metal || w->vm.space_ch[DS_SPCH_POWER] > 0;
     double s = zscale(p, 1);
@@ -630,6 +725,7 @@ static void hall(Plate *p, const DsWorld *w, unsigned face, DsViewAnchors *ancho
             bool shut = front[i]->state == 1 || front[i]->state == 2;
             double x = ahead == 1 ? 0 : i == 0 ? -97 : 97;
             passage(p, x, shut, false, roof);
+            if (!shut) threshold(p, x, roof, level + front[i]->link_id);
             if (anchors) anchors->exits[front[i] - w->exits] = point(p, x, 101);
         }
     } else if (fixture && (gate || w->cur_mech)) {
@@ -643,8 +739,9 @@ static void hall(Plate *p, const DsWorld *w, unsigned face, DsViewAnchors *ancho
     } else if (fixture && (port || w->cur_space->space_kind == 6)) {
         oculus(p, 0, -9, 100);
         if (anchors && !w->cur_mech) anchors->inspect = point(p, 0, 111);
-    } else if (stairs && free_wall == (port ? 1u : 0u)) {
+    } else if (stairs && ds_door_bearing(w, (unsigned)(stairs - w->exits)) == (int)face) {
         passage(p, 0, false, true, roof);
+        threshold(p, 0, roof, level + stairs->link_id);
         if (anchors) anchors->exits[stairs - w->exits] = point(p, 0, 101);
     } else {
         if (port || (fixture && w->cur_space->space_kind == 5))
@@ -669,10 +766,14 @@ static void hall(Plate *p, const DsWorld *w, unsigned face, DsViewAnchors *ancho
         case 4:
             aquarium(p);
             break;
-        default:
+        case 5:
             oculus(p, 0, -22, 68);
             shelves(p, -201, 92);
             shelves(p, 109, 92);
+            break;
+        default:
+            draw_piece(p, &wall_pieces[feature - 6], 0, 150, 1);
+            wide = feature != 6;
             break;
         }
         if (anchors && !w->cur_mech) anchors->inspect = point(p, 0, 119);
@@ -836,12 +937,19 @@ static void resolve_2x(uint32_t *pixels, int width, int height) {
     }
 }
 
-bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark,
-                        DsViewAnchors *anchors) {
+static void elevation(Plate p, const DsWorld *world, unsigned face, DsViewAnchors *anchors) {
+    p.seed = (uint32_t)world->cur_space->seed ^ (uint32_t)(world->cur_space->seed >> 32) ^ (face * 0x9e3779b9u);
+    if (world->cur_level) hall(&p, world, face, anchors);
+    else landscape(&p, world->vm.space_ch[DS_SPCH_WATER]);
+}
+
+static bool render_scene(HDC target, RECT area, const DsWorld *world, double bearing, int step, bool dark,
+                         DsViewAnchors *anchors, unsigned exit_id, double approach) {
     if (anchors) *anchors = (DsViewAnchors){0};
     int width = area.right - area.left, height = area.bottom - area.top;
     if (!world || !world->cur_space || width < 4 || height < 4) return false;
-    int factor = (int64_t)width * height <= 2400000 ? 2 : 1;
+    bool moving = exit_id < world->exit_count;
+    int factor = (int64_t)width * height <= (moving ? 400000 : 2400000) ? 2 : 1;
     int w = width * factor, h = height * factor;
     HDC dc = CreateCompatibleDC(target);
     if (!dc) return false;
@@ -860,6 +968,8 @@ bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned fa
     HGDIOBJ old = SelectObject(dc, bitmap);
     Plate plate = {0};
     Plate *p = &plate;
+    Selection selected = {N_COLORS, N_COLORS};
+    p->selected = &selected;
     p->dc = dc;
     p->cx = w / 2;
     p->cy = h / 2;
@@ -868,7 +978,25 @@ bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned fa
     p->half_h = h * .51 / p->scale;
     p->step = fmax(-2, fmin(4, step)) * .068;
     p->metal = world->cur_space->tech_tier >= 5;
-    p->seed = (uint32_t)world->cur_space->seed ^ (uint32_t)(world->cur_space->seed >> 32) ^ (facing * 0x9e3779b9u);
+    double base = floor(bearing);
+    unsigned facing = (unsigned)((int)base + 4) & 3u;
+    double angle = (bearing - base) * PI / 2;
+    if (moving && approach > 0) {
+        /* Interpolate the apparent size logarithmically to avoid a sudden
+         * burst of acceleration at the last few feet of the approach. */
+        p->step = (1 + p->step) * pow(.085 / (1 + p->step), approach) - 1;
+        /* A road and a passage can share a bearing. Aim at the chosen doorway. */
+        unsigned count = 0, slot = 0;
+        for (unsigned i = 0; i < world->exit_count; ++i) {
+            if (world->exits[i].way != facing) continue;
+            if (i == exit_id) slot = count;
+            ++count;
+        }
+        if (count == 2) {
+            double align = approach * (2 - approach);
+            p->cx -= (int)lround((slot ? 97 : -97) * align * p->scale * zscale(p, 1));
+        }
+    }
     const COLORREF *palette = dark ? nocturne : parchment;
     bool ok = false;
     int saved = SaveDC(dc);
@@ -883,8 +1011,34 @@ bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned fa
     }
     RECT bounds = {0, 0, w, h};
     FillRect(dc, &bounds, p->brush[PAPER]);
-    if (world->cur_level) {
-        hall(p, world, facing & 3u, anchors);
+    if (angle > 0 && moving) {
+        p->focal = w * .5;
+        p->horizon = h * .5;
+        int seam = (int)lround(p->focal * (1 + tan(PI / 4 - angle)));
+        for (unsigned i = 0; i < 2; ++i) {
+            double yaw = angle - i * PI / 2;
+            p->yaw_sin = sin(yaw);
+            p->yaw_cos = cos(yaw);
+            int clip = SaveDC(dc);
+            if (!clip) goto done;
+            IntersectClipRect(dc, i ? seam : 0, 0, i ? w : seam, h);
+            elevation(*p, world, (facing + i) % 4, NULL);
+            RestoreDC(dc, clip);
+            selected = (Selection){N_COLORS, N_COLORS};
+        }
+        /* Cover the join between the two wall elevations with a corner post. */
+        p->yaw_sin = 0;
+        double x = (seam - p->cx) / p->scale;
+        double r = 18 * sin(2 * angle);
+        box(p, SHADE, INK, x - r, -p->half_h, 2 * r, 2 * p->half_h);
+        box(p, STONE, INK, x - r * .6, -p->half_h, r * 1.2, 2 * p->half_h);
+        for (int i = -2; i <= 2; ++i) {
+            double y = i * 96.;
+            box(p, BRASS, INK, x - r * 1.2, y - 6, 2.4 * r, 12);
+            disc(p, RUST, INK, x, y, r * .22);
+        }
+    } else {
+        elevation(*p, world, facing, anchors);
         if (anchors) {
             POINT *pts[2 + DS_WORLD_MAX_EXITS] = {&anchors->inspect, &anchors->lock};
             for (unsigned i = 0; i < world->exit_count; ++i) pts[2 + i] = &anchors->exits[i];
@@ -895,8 +1049,7 @@ bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned fa
                 a->y = area.top + a->y / factor;
             }
         }
-    } else
-        landscape(p, world->vm.space_ch[DS_SPCH_WATER]);
+    }
     GdiFlush();
     if (factor == 2) resolve_2x(pixels, width, height);
     info.bmiHeader.biWidth = width;
@@ -913,6 +1066,16 @@ done:
         if (p->brush[i]) DeleteObject(p->brush[i]);
     }
     return ok;
+}
+
+bool ds_wireframe_walk(HDC target, RECT area, const DsWorld *world, double bearing, int step, bool dark,
+                       unsigned exit_id, double approach) {
+    return render_scene(target, area, world, bearing, step, dark, NULL, exit_id, approach);
+}
+
+bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark,
+                        DsViewAnchors *anchors) {
+    return render_scene(target, area, world, facing & 3u, step, dark, anchors, UINT_MAX, 0);
 }
 
 bool ds_wireframe_draw(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark) {
