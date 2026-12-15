@@ -35,7 +35,9 @@ enum DsHitKind {
     DS_HIT_LOCK_SUBMIT,
     DS_HIT_SAVE_BTN,
     DS_HIT_RANDOM_BTN,
-    DS_HIT_REFUEL
+    DS_HIT_REFUEL,
+    DS_HIT_EXPAND,
+    DS_HIT_BEARING
 };
 
 typedef struct {
@@ -67,6 +69,7 @@ typedef struct {
 
     int8_t     pos_x, pos_y;
     uint8_t    facing;
+    bool       expanded;
     DsLockUi   lock_ui;
     char       banner_note[192];
 

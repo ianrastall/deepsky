@@ -3,7 +3,7 @@
  * Build full runnable executable (MSVC Win11 x64):
  *   cl /nologo /utf-8 /std:c17 /W4 /WX /O2 /DDS_BIN_WITH_SEED /DDS_HUD_MAIN ^
  *      src\ds_hud_win32.c src\ds_world.c src\ds_bin.c src\ds_vm.c ^
- *      src\ds_datalog.c src\coursetome_seed.c ^
+ *      src\ds_datalog.c src\coursetome_seed.c src\ds_wireframe.c ^
  *      user32.lib gdi32.lib /Fe:bin\deepsky.exe
  */
 #define _CRT_SECURE_NO_WARNINGS
@@ -12,6 +12,7 @@
 #include <windows.h>
 
 #include "ds_hud_win32.h"
+#include "ds_wireframe.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -207,6 +208,7 @@ static void travel(DsHudApp *app, uint32_t idx) {
 }
 
 static void refuel(DsHudApp *app) {
+    app->expanded = false;
     app->right_page = DS_RPAGE_HULL;
     ds_world_refuel(&app->world, app->banner_note, sizeof(app->banner_note));
 }
@@ -227,6 +229,7 @@ static void run_space_action(DsHudApp *app, uint8_t idx) {
     } else if (idx == 1u) {
         ds_world_inspect_space(w, app->focused_hero, app->banner_note, sizeof(app->banner_note));
     } else if (idx == 2u) {
+        app->expanded = false;
         if (w->cur_lock) {
             bool was = app->lock_ui.active;
             reset_lock_ui(app);
@@ -265,43 +268,96 @@ static void run_space_action(DsHudApp *app, uint8_t idx) {
  * Perspective Wireframe & Live Map Renderers (100% DPI-Scaled)
  * ========================================================================= */
 
-static void draw_room_wireframe(const DsGfx *g, int l, int t, int r, int b,
-                                uint8_t water_pct, uint8_t light_pct, int8_t pos_y, bool has_mech) {
-    HDC dc = g->dc;
+static void toggle_view(DsHudApp *app) {
+    if (app->lock_ui.active) return;
+    app->left_tab = DS_LTAB_VIEW;
+    app->expanded = !app->expanded;
+    app->hit_count = 0;
+}
+
+static void draw_view(DsHudApp *app, const DsGfx *g, int l, int t, int r, int b) {
     const DsTheme *th = g->th;
-    COLORREF wall_bg = (light_pct < 45u && !g->dark_mode) ? RGB(236, 231, 222) : th->bg_alt;
-    draw_rect(dc, l, t, r, b, wall_bg);
-    draw_frame(dc, l, t, r, b, th->border, 1);
-
-    int w = r - l, h = b - t;
-    int ix = w / 5 + pos_y * sc(g, 6);
-    int iy = h / 4 + pos_y * sc(g, 4);
-    int min_ix = sc(g, 24), min_iy = sc(g, 20);
-    if (ix < min_ix) ix = min_ix;
-    if (ix > w / 3)  ix = w / 3;
-    if (iy < min_iy) iy = min_iy;
-    if (iy > h / 3)  iy = h / 3;
-    int il = l + ix, ir = r - ix, it = t + iy, ib = b - iy;
-
-    if (water_pct > 0u) {
-        int wy = ib - ((ib - it) * (int)water_pct) / 220;
-        draw_rect(dc, l + 1, wy, r - 1, b - 1, th->water_fill);
-        draw_line(dc, l + 1, wy, r - 1, wy, th->water, 1);
+    int bar = sc(g, 26);
+    RECT area = { l, t, r, b - bar };
+    if (!ds_wireframe_draw(g->dc, area, &app->world, app->facing, app->pos_y, g->dark_mode)) {
+        draw_rect(g->dc, l, t, r, area.bottom, th->bg_alt);
     }
-    draw_line(dc, l, t, il, it, th->ink, 1);
-    draw_line(dc, r, t, ir, it, th->ink, 1);
-    draw_line(dc, l, b, il, ib, th->ink, 1);
-    draw_line(dc, r, b, ir, ib, th->ink, 1);
-    draw_frame(dc, il, it, ir, ib, th->ink, 1);
+    draw_frame(g->dc,l,t,r,area.bottom,th->border,1);
+    draw_rect(g->dc,l,area.bottom,r,b,th->ribbon);
+    int right = r - sc(g, 8);
+    const char *toggle = app->expanded ? "SPACE   /   RETURN" : "SPACE   /   EXPAND";
+    int left = right - measure_text_w(g->dc,g->f_caps,toggle);
+    draw_text_u8(g->dc,g->f_caps,th->accent,left,area.bottom,right,b,
+                 DT_SINGLELINE | DT_RIGHT | DT_VCENTER,toggle);
+    char line[164];
+    snprintf(line,sizeof(line),"%s   ·   %u ways      ← →  Turn      ↑ ↓  Step",
+             g_way_names[app->facing & 3u],app->world.exit_count);
+    draw_text_u8(g->dc,g->f_caps,th->ink,l+sc(g,8),area.bottom,left-sc(g,8),b,
+                 DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,line);
+    if (!app->lock_ui.active) add_hit(app,l,t,r,b,DS_HIT_EXPAND,0,0);
+}
 
-    for (int i = 1; i <= 3; ++i) {
-        int gy = ib + ((b - ib) * i) / 4;
-        draw_line(dc, il - ((il - l) * i) / 4, gy, ir + ((r - ir) * i) / 4, gy, th->border, 1);
+static void draw_expanded(DsHudApp *app, const DsGfx *g, int width, int height) {
+    DsWorld *w = &app->world;
+    const DsTheme *th = g->th;
+    int pad = sc(g,14), title = sc(g,48), row = sc(g,50);
+    int cols = width < sc(g,900) ? 3 : 6;
+    int rows = ((int)w->exit_count + cols - 1)/cols;
+    int y = height - pad - row*rows;
+    char line[192];
+    snprintf(line,sizeof(line),"%s   /   %s   /   %s", w->lex_seg[1], w->lex_seg[5], w->space_name);
+    int stats = width - pad - sc(g, 300);
+    draw_text_u8(g->dc,g->f_h2,th->ink,pad,0,stats,title,DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,line);
+    snprintf(line,sizeof(line),"WTR %u%%   LGT %u%%   PWR %u%%   FUEL %d   COIN %d",
+             w->vm.space_ch[DS_SPCH_WATER],w->vm.space_ch[DS_SPCH_LIGHT],
+             w->vm.space_ch[DS_SPCH_POWER],w->vm.vessel.fuel,w->vm.currency[0]);
+    draw_text_u8(g->dc,g->f_mono,th->muted,stats,0,width-pad,title,DT_VCENTER | DT_RIGHT | DT_SINGLELINE,line);
+    int status = sc(g,34);
+    draw_view(app,g,pad,title,width-pad,y-status);
+    draw_text_u8(g->dc,g->f_body,th->ink,pad,y-status,width-pad,y,
+                 DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,app->banner_note);
+    for (int i=0; i<(int)w->exit_count; ++i) {
+        const DsExitView *e=&w->exits[i];
+        int count=(int)w->exit_count-(i/cols)*cols;
+        if (count>cols) count=cols;
+        int cell=(width-2*pad+sc(g,6))/count;
+        int x=pad+(i%cols)*cell, top=y+(i/cols)*row;
+        int right=x+cell-sc(g,6), bot=top+row-sc(g,3);
+        bool ahead=e->way==app->facing;
+        draw_rect(g->dc,x,top,right,bot,ahead ? th->tab_act : th->ribbon);
+        char key[12]="";
+        if (i<4) snprintf(key,sizeof(key),"[%d]  ",i+5);
+        if (e->to_body_id!=DS_NONE_U16)
+            snprintf(line,sizeof(line),"%s%u fuel  ·  %u ticks",key,e->fuel_cost,e->travel_ticks);
+        else
+            snprintf(line,sizeof(line),"%s%s  ·  %u sq%s",key,g_way_names[e->way%7],e->squares,ahead ? "  ·  Ahead" : "");
+        int mid=(top+bot)/2;
+        UINT fmt=DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER;
+        draw_text_u8(g->dc,g->f_caps,th->accent,x+3,top,right-3,mid,fmt,line);
+        draw_text_u8(g->dc,g->f_body,th->ink,x+3,mid,right-3,bot,fmt,e->dest_label);
+        add_hit(app,x,top,right,bot,DS_HIT_EXIT,(uint8_t)i,0);
     }
-    if (has_mech) {
-        int fl = il + (ir - il) / 4, fr = ir - (ir - il) / 4, ft = it + (ib - it) / 3;
-        draw_rect(dc, fl, ft, fr, ib, th->bg);
-        draw_frame(dc, fl, ft, fr, ib, th->accent, 2);
+}
+
+static void draw_bearings(DsHudApp *app, const DsGfx *g, int left, int top, int right, int bottom) {
+    int gap = sc(g, 10), bar = sc(g, 25);
+    int width = (right-left-2*gap)/3, height = width*3/5;
+    if (height > bottom-top-2*bar) height = bottom-top-2*bar;
+    if (height < sc(g, 55) || width < sc(g, 90)) return;
+    draw_text_u8(g->dc,g->f_caps,g->th->muted,left,top,right,top+bar,
+                 DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,"OTHER BEARINGS   /   CLICK A VIEW TO TURN");
+    static const char *relative[] = { "LEFT", "BEHIND", "RIGHT" };
+    for (int i=0; i<3; ++i) {
+        uint8_t f = (uint8_t)((app->facing+3-i)&3);
+        int x = left + i*(width+gap), y=top+bar;
+        RECT area = {x,y,x+width,y+height};
+        ds_wireframe_draw(g->dc,area,&app->world,f,app->pos_y,g->dark_mode);
+        draw_frame(g->dc,x,y,x+width,y+height,g->th->border,1);
+        char caption[48];
+        snprintf(caption,sizeof(caption),"%s   /   %s",relative[i],g_way_names[f]);
+        draw_text_u8(g->dc,g->f_caps,g->th->accent,x,y+height,x+width,y+height+bar,
+                     DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,caption);
+        add_hit(app,x,y,x+width,y+height+bar,DS_HIT_BEARING,f,0);
     }
 }
 
@@ -322,24 +378,39 @@ static void draw_live_map(DsHudApp *app, const DsGfx *g, int cx, int cy, int rr,
     draw_frame(dc, cx, top, rr, bot, th->border, 1);
 
     if (app->zoom_tier == 0u) {
-        uint32_t bc = w->sys.body_count;
-        int cy_mid = top + mh / 2;
-        int margin = sc(g, 58);
-        int bw = sc(g, 48), bh = sc(g, 24);
-        int span = (mw > margin * 2) ? (mw - margin * 2) : sc(g, 40);
-        for (uint32_t i = 0u; i < bc && i < 6u; ++i) {
-            int nx = cx + margin + (int)(i * (uint32_t)(span / ((bc > 1u) ? (int)(bc - 1u) : 1)));
-            if (i + 1u < bc) {
-                int nx2 = cx + margin + (int)((i + 1u) * (uint32_t)(span / (int)(bc - 1u)));
-                draw_line(dc, nx + bw, cy_mid, nx2 - bw, cy_mid, th->border, 2);
-            }
-            bool here = (i == w->planet.body_id);
-            draw_rect(dc, nx - bw, cy_mid - bh, nx + bw, cy_mid + bh, here ? th->tab_act : th->bg);
-            draw_frame(dc, nx - bw, cy_mid - bh, nx + bw, cy_mid + bh, here ? th->accent : th->ink, here ? 2 : 1);
-            draw_text_u8(dc, g->f_caps, here ? th->accent : th->ink,
-                         nx - bw + 2, cy_mid - bh + 2, nx + bw - 2, cy_mid + bh - 2,
+        /* Stagger bodies to leave room for direct routes past a neighbour. */
+        uint32_t bc = w->sys.body_count < 6 ? w->sys.body_count : 6;
+        int bw = sc(g,48), bh = sc(g,22);
+        int span = mw - 2*bw - sc(g, 20);
+        int offset = mh/5;
+        POINT nodes[6];
+        for (uint32_t i=0; i<bc; ++i) {
+            nodes[i].x = cx+bw+sc(g,10)+(bc>1 ? span*(int)i/(int)(bc-1) : span/2);
+            nodes[i].y = top+mh/2+((i&1u) ? -offset : offset);
+        }
+        for (uint32_t i=0; i<w->sys.orbit_count; ++i) {
+            const DsOrbitalEdge *e = &w->sys.orbits[i];
+            if (e->from_body>=bc || e->to_body>=bc) continue;
+            POINT a=nodes[e->from_body], b=nodes[e->to_body];
+            bool local=e->from_body==w->planet.body_id || (!(e->flags&1) && e->to_body==w->planet.body_id);
+            COLORREF col=local ? th->accent : th->muted;
+            draw_line(dc,a.x,a.y,b.x,b.y,col,local ? 2 : 1);
+            int mx=(a.x+b.x)/2, my=(a.y+b.y)/2;
+            char price[48];
+            snprintf(price,sizeof(price),"%u fuel",e->fuel_cost);
+            int half=measure_text_w(dc,g->f_caps,price)/2+sc(g,6);
+            draw_rect(dc,mx-half,my-bh/2,mx+half,my+bh/2,th->bg_alt);
+            draw_text_u8(dc,g->f_caps,col,mx-half,my-bh/2,mx+half,my+bh/2,
+                         DT_CENTER | DT_SINGLELINE | DT_VCENTER,price);
+        }
+        for (uint32_t i=0; i<bc; ++i) {
+            int x=nodes[i].x, y=nodes[i].y;
+            bool here=i==w->planet.body_id;
+            draw_rect(dc,x-bw,y-bh,x+bw,y+bh,here ? th->tab_act : th->bg);
+            draw_frame(dc,x-bw,y-bh,x+bw,y+bh,here ? th->accent : th->ink,here ? 2 : 1);
+            draw_text_u8(dc,g->f_caps,here ? th->accent : th->ink,x-bw+2,y-bh,x+bw-2,y+bh,
                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                         ds_bin_str(&w->sys.bin, w->sys.bodies[i].name, NULL));
+                         ds_bin_str(&w->sys.bin,w->sys.bodies[i].name,NULL));
         }
     } else if (app->zoom_tier <= 2u && w->planet.loaded) {
         uint32_t dc_cnt = w->planet.domain_count;
@@ -361,35 +432,68 @@ static void draw_live_map(DsHudApp *app, const DsGfx *g, int cx, int cy, int rr,
         }
     } else if (w->cur_level) {
         uint32_t n = w->cur_level->space_count;
+        if (n > 20u) n = 20u;
         int mpad = sc(g, 18);
         int gap  = sc(g, 12);
-        int cell_w = (mw - mpad * 2) / 5;
-        int cell_h = sc(g, 44);
-        for (uint32_t i = 0u; i < n && i < 20u; ++i) {
+        int cell_w = (mw - mpad * 2 + gap) / 5;
+        int cell_h = sc(g, 54);
+        POINT node[20];
+        int y_end = top + mpad;
+        for (uint32_t i = 0u; i < n; ++i) {
+            int row = i/5, col = i%5;
+            if (row%2) col = 4-col;
+            int gy = top + mpad + row * (cell_h + gap);
+            if (gy + cell_h > bot - sc(g, 8)) { n = i; break; }
+            node[i] = (POINT){ cx + mpad + col*cell_w, gy };
+            y_end = gy + cell_h;
+        }
+        /* Draw links before nodes. Row breaks in the schematic are turns. */
+        const DsSiteIndex *range = &w->planet.index[w->cur_site->site_id];
+        for (uint32_t k=range->links; k<range->mechs; ++k) {
+            const DsLinkRec *lk=&w->planet.links[w->planet.refs[k]];
+            if (lk->from_site != w->cur_site->site_id || lk->to_site != lk->from_site ||
+                lk->from_level != w->cur_level->level_id || lk->to_level != lk->from_level ||
+                lk->to_body_id != DS_NONE_U16 || lk->from_space >= n || lk->to_space >= n) continue;
+            POINT a=node[lk->from_space], b=node[lk->to_space];
+            int dx=(cell_w-gap)/2, dy=cell_h/2;
+            draw_line(dc,a.x+dx,a.y+dy,b.x+dx,b.y+dy,th->muted,1);
+        }
+        for (uint32_t i = 0u; i < n; ++i) {
             const DsSpaceRec *sp = &w->planet.spaces[w->cur_level->first_space + i];
-            int gx = cx + mpad + (int)(i % 5u) * cell_w;
-            int gy = top + mpad + (int)(i / 5u) * (cell_h + sc(g, 16));
-            if (gy + cell_h > bot - sc(g, 8)) break;
-            if (i > 0u && (i % 5u) != 0u) {
-                draw_line(dc, gx - gap, gy + cell_h / 2, gx, gy + cell_h / 2, th->ink, 1);
-            }
+            int gx = node[i].x, gy = node[i].y;
             bool here = (w->cur_space && w->cur_space->space_id == sp->space_id);
             bool is_lk = (w->cur_lock && w->cur_lock->space_id == sp->space_id && w->cur_lock->level_id == sp->level_id);
+            bool adjacent = false;
+            for (uint32_t j = 0; j < w->exit_count; ++j) {
+                const DsExitView *e=&w->exits[j];
+                if (e->to_body_id==DS_NONE_U16 && e->to_site==sp->site_id && e->to_level==sp->level_id && e->to_space==i) {
+                    adjacent = true;
+                    add_hit(app,gx,gy,gx+cell_w-gap,gy+cell_h,DS_HIT_EXIT,(uint8_t)j,0);
+                    break;
+                }
+            }
             COLORREF fill = here ? th->tab_act : (is_lk ? th->callout : th->bg);
             draw_rect(dc, gx, gy, gx + cell_w - gap, gy + cell_h, fill);
-            draw_frame(dc, gx, gy, gx + cell_w - gap, gy + cell_h, here ? th->accent : th->border, here ? 2 : 1);
+            draw_frame(dc, gx, gy, gx + cell_w - gap, gy + cell_h, here ? th->accent : adjacent ? th->ok : th->border, here ? 2 : 1);
             char lbl[32];
             if (sp->space_id == 0u) snprintf(lbl, sizeof(lbl), "S0 HUB");
             else if (is_lk)         snprintf(lbl, sizeof(lbl), "S%u LOCK", (unsigned)sp->space_id);
             else                    snprintf(lbl, sizeof(lbl), "S%u", (unsigned)sp->space_id);
-            draw_text_u8(dc, g->f_caps, here ? th->accent : th->ink,
-                         gx + 2, gy + 2, gx + cell_w - gap - 2, gy + cell_h - 2,
+            draw_text_u8(dc, g->f_caps, here ? th->accent : adjacent ? th->ok : th->ink,
+                         gx + 2, gy + 2, gx + cell_w - gap - 2, gy + cell_h/2,
                          DT_CENTER | DT_VCENTER | DT_SINGLELINE, lbl);
+            char name[64];
+            ds_world_space_label(w,sp,name,sizeof(name));
+            draw_text_u8(dc,g->f_mono,th->muted,gx+4,gy+cell_h/2,gx+cell_w-gap-4,gy+cell_h-4,
+                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,name);
         }
+        if (y_end+sc(g,34)<bot) {
+            draw_text_u8(dc,g->f_caps,th->ok,cx+mpad,y_end+sc(g,5),rr-mpad,y_end+sc(g,34),
+                         DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,"GREEN OUTLINE   /   CLICK TO TRAVEL");
+        }
+        draw_bearings(app,g,cx+mpad,y_end+sc(g,44),rr-mpad,bot-mpad);
     } else {
-        draw_text_u8(dc, g->f_body, th->muted, cx + sc(g, 18), top + sc(g, 18), rr - sc(g, 18), bot - sc(g, 18),
-                     DT_WORDBREAK,
-                     "Minor open-world site synthesized deterministically from site seed. Take an exit in WAYS to travel to a neighbouring site.");
+        draw_bearings(app,g,cx+sc(g,18),top+sc(g,18),rr-sc(g,18),bot-sc(g,18));
     }
 }
 
@@ -407,6 +511,10 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
     int pad     = sc(g, 14);
 
     draw_rect(dc, 0, 0, W, H, th->bg);
+    if (app->expanded) {
+        draw_expanded(app, g, W, H);
+        return;
+    }
     draw_frame(dc, frame_m, frame_m, W - frame_m, H - frame_m, th->border, 1);
 
     /* 1. Top Title & Hotkey Bar */
@@ -543,7 +651,8 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
     }
 
     int lbody_y = tab_y + tab_h + sc(g, 12);
-    int dock_h  = sc(g, 260);
+    bool two_cols = !app->lock_ui.active && lr - lx >= sc(g, 465);
+    int dock_h = sc(g, two_cols ? (w->exit_count > 5 ? 179 : 157) : 260);
     int dock_y  = footer_y - dock_h;
     if (dock_y < lbody_y + sc(g, 120)) dock_y = lbody_y + sc(g, 120);
 
@@ -580,17 +689,10 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
             draw_text_u8(dc, g->f_body, th->ink, lx, y + sc(g, 22), lr, dock_y - sc(g, 8), DT_WORDBREAK, app->banner_note);
         }
     } else if (app->left_tab == DS_LTAB_VIEW) {
-        int wf_w = (lr - lx) * 58 / 100;
-        int wf_h = dock_y - lbody_y - sc(g, 16);
-        if (wf_h > sc(g, 260)) wf_h = sc(g, 260);
-        draw_room_wireframe(g, lx, lbody_y, lx + wf_w, lbody_y + wf_h,
-                            w->vm.space_ch[DS_SPCH_WATER], w->vm.space_ch[DS_SPCH_LIGHT],
-                            app->pos_y, w->cur_mech != NULL);
-        char vtxt[192];
-        snprintf(vtxt, sizeof(vtxt), "FACING %s\n\nExits visible: %u\nWater: %u%%  Light: %u%%\n\nUp/Down step, Left/Right turn.",
-                 face_name[app->facing & 3u], w->exit_count,
-                 w->vm.space_ch[DS_SPCH_WATER], w->vm.space_ch[DS_SPCH_LIGHT]);
-        draw_text_u8(dc, g->f_body, th->ink, lx + wf_w + sc(g, 14), lbody_y, lr, dock_y - sc(g, 10), DT_WORDBREAK, vtxt);
+        int note_h = sc(g, 27);
+        draw_view(app, g, lx, lbody_y, lr, dock_y - note_h);
+        draw_text_u8(dc, g->f_body, th->ink, lx, dock_y-note_h, lr, dock_y,
+                     DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, app->banner_note);
     } else if (app->left_tab == DS_LTAB_EXHIBIT) {
         draw_text_u8(dc, g->f_caps, th->ink, lx, lbody_y, lr, lbody_y + sc(g, 20),
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE, "ACTIVE SPACE & ENCOUNTER READOUT");
@@ -640,12 +742,13 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
         int y = dock_y + sc(g, 6);
         draw_rect(dc, lx, y, lr, y + dhdr_h, th->ribbon);
         bool port = ds_world_at_port(w);
-        int fuel_left = lr - (port ? sc(g, 178) : 0);
+        const char *fuel_label = "REFUEL  [F]   /   1 COIN PER UNIT";
+        int fuel_left = lr - (port ? measure_text_w(dc, g->f_caps, fuel_label) + sc(g, 16) : 0);
         draw_text_u8(dc, g->f_caps, th->ink, lx + sc(g, 8), y, fuel_left, y + dhdr_h,
-                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, "ACTIONS & QUICK WAYS  (KEYS 1-8 OR CLICK)");
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, "ACTIONS & WAYS   /   1–8 OR CLICK");
         if (port) {
             draw_text_u8(dc, g->f_caps, th->accent, fuel_left, y, lr - sc(g, 8), y + dhdr_h,
-                         DT_RIGHT | DT_VCENTER | DT_SINGLELINE, "REFUEL  F   /   1 COIN PER UNIT");
+                         DT_RIGHT | DT_VCENTER | DT_SINGLELINE, fuel_label);
             add_hit(app, fuel_left, y, lr, y + dhdr_h, DS_HIT_REFUEL, 0, 0);
         }
         y += dhdr_h + sc(g, 4);
@@ -658,30 +761,39 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
             snprintf(a3, sizeof(a3), "3. Open Site Lock (%s)",
                      ds_world_lock_is_solved(w, w->cur_lock->lock_id) ? "Solved" : "Unsolved");
         } else {
-            snprintf(a3, sizeof(a3), "3. Fire Arc Discharge (Test VM)");
+            snprintf(a3, sizeof(a3), "3. Fire Arc Discharge");
         }
 
-        const char *acts[4] = { a1, "2. Survey Clues & Enroll Ledger Terms", a3, "4. Short Rest (1 Supply)" };
+        const char *acts[4] = { a1, "2. Survey Clues & Record Terms", a3, "4. Short Rest (1 Supply)" };
+        int actions_right = two_cols ? lx + (lr-lx)*42/100 : lr;
+        int ways_left = two_cols ? actions_right + sc(g, 6) : lx;
+        int ways_top = y;
         int act_rh = sc(g, 26);
         for (uint8_t i = 0u; i < 4u; ++i) {
-            draw_rect(dc, lx, y, lr, y + act_rh, (i & 1u) ? th->row_alt : th->bg);
-            draw_text_u8(dc, g->f_body, th->ink, lx + sc(g, 8), y, lr - sc(g, 8), y + act_rh,
+            draw_rect(dc, lx, y, actions_right, y + act_rh, (i & 1u) ? th->row_alt : th->bg);
+            draw_text_u8(dc, g->f_body, th->ink, lx + sc(g, 8), y, actions_right - sc(g, 6), y + act_rh,
                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, acts[i]);
-            add_hit(app, lx, y, lr, y + act_rh, DS_HIT_ACTION, i, 0u);
+            add_hit(app, lx, y, actions_right, y + act_rh, DS_HIT_ACTION, i, 0u);
             y += act_rh + 1;
         }
-        y += sc(g, 4);
-        draw_line(dc, lx, y, lr, y, th->border, 1);
-        y += sc(g, 4);
-        int exit_rh = sc(g, 24);
-        for (uint32_t i = 0u; i < w->exit_count && i < 4u && y + exit_rh <= footer_y - sc(g, 4); ++i) {
+        if (two_cols) {
+            y = ways_top;
+            draw_line(dc, ways_left, y, ways_left, footer_y-sc(g, 8), th->border, 1);
+        } else {
+            y += sc(g, 4);
+            draw_line(dc, lx, y, lr, y, th->border, 1);
+            y += sc(g, 4);
+        }
+        int exit_rh = sc(g, two_cols ? 22 : 24);
+        for (uint32_t i = 0u; i < w->exit_count && y + exit_rh <= footer_y - sc(g, 4); ++i) {
             char erow[160], label[128];
             exit_label(&w->exits[i], label, sizeof(label));
-            snprintf(erow, sizeof(erow), "%u. %s", 5u + i, label);
+            if (i < 4) snprintf(erow, sizeof(erow), "%u. %s", 5u + i, label);
+            else snprintf(erow, sizeof(erow), "›  %s", label);
             bool launch = (w->exits[i].to_body_id != DS_NONE_U16);
-            draw_text_u8(dc, g->f_mono, launch ? th->accent : th->muted, lx + sc(g, 8), y, lr - sc(g, 8), y + exit_rh,
+            draw_text_u8(dc, g->f_mono, launch ? th->accent : th->muted, ways_left + sc(g, 8), y, lr - sc(g, 8), y + exit_rh,
                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, erow);
-            add_hit(app, lx, y, lr, y + exit_rh, DS_HIT_EXIT, (uint8_t)i, 0u);
+            add_hit(app, ways_left, y, lr, y + exit_rh, DS_HIT_EXIT, (uint8_t)i, 0u);
             y += exit_rh;
         }
     } else if (w->cur_lock) {
@@ -1108,6 +1220,8 @@ static void handle_click(DsHudApp *app, int x, int y) {
             case DS_HIT_ACTION:     run_space_action(app, h->param0); break;
             case DS_HIT_EXIT:       travel(app, h->param0); break;
             case DS_HIT_REFUEL:     refuel(app); break;
+            case DS_HIT_EXPAND:     toggle_view(app); break;
+            case DS_HIT_BEARING:    app->facing = h->param0; app->left_tab = DS_LTAB_VIEW; break;
             case DS_HIT_LOCK_PICK:  app->lock_ui.blank_vals[h->param0] = (int32_t)h->param1; break;
             case DS_HIT_LOCK_SUBMIT:ds_world_submit_lock(&app->world, app->lock_ui.blank_vals, 1u, app->lock_ui.status_msg, sizeof(app->lock_ui.status_msg)); break;
             case DS_HIT_SAVE_BTN: {
@@ -1230,7 +1344,10 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
+            if (app->expanded && wp >= 'A' && wp <= 'Z') app->expanded = false;
             switch (wp) {
+                case VK_SPACE: if (!(lp & (1L << 30))) toggle_view(app); break;
+                case VK_ESCAPE: app->expanded = false; break;
                 case 'S': app->left_tab = DS_LTAB_SCENE; break;
                 case 'V': app->left_tab = DS_LTAB_VIEW; break;
                 case 'E': app->left_tab = DS_LTAB_EXHIBIT; break;
@@ -1297,6 +1414,7 @@ int ds_hud_run(const char *sys_dir, uint16_t system_id) {
     }
 
     st->app.zoom_tier = 6u;
+    st->app.left_tab = DS_LTAB_VIEW;
     st->app.right_page = DS_RPAGE_MAP;
     snprintf(st->app.banner_note, sizeof(st->app.banner_note),
              "Mounted %s (%u sites, %u verified locks). %s",

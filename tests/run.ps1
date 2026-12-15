@@ -22,7 +22,9 @@ try {
     Invoke-SelfTest 'bin_test' @('src/ds_bin.c', 'src/coursetome_seed.c') @('/DDS_BIN_SELFTEST', '/DDS_BIN_WITH_SEED')
     Invoke-SelfTest 'datalog_test' @('src/ds_datalog.c') @('/DDS_DATALOG_SELFTEST')
     Invoke-SelfTest 'vm_test' @('src/ds_vm.c', 'src/ds_datalog.c', 'src/coursetome_seed.c') @('/DDS_VM_SELFTEST')
-    Invoke-SelfTest 'world_test' @('tests/world_test.c', 'src/ds_world.c', 'src/ds_bin.c', 'src/ds_datalog.c', 'src/ds_vm.c')
+    $runtime = @('src/ds_world.c', 'src/ds_bin.c', 'src/ds_datalog.c', 'src/ds_vm.c')
+    Invoke-SelfTest 'view_test' (@('tests/view_test.c', 'src/ds_wireframe.c') + $runtime) @('user32.lib', 'gdi32.lib')
+    Invoke-SelfTest 'world_test' (@('tests/world_test.c') + $runtime)
 
     $forge = Join-Path $bin 'deepsky-forge.exe'
     $manifest = Join-Path $world 'system-007.bin'
