@@ -1,0 +1,139 @@
+#Requires -Version 7.0
+param(
+    [ValidateSet("quick", "standard", "dense")]
+    [string]$Scale = "quick",
+    [string]$WorldSeed = "0x484F4D45574F524C",
+    [uint16]$SystemId = 1,
+    [string]$OutDir = "",
+    [switch]$SkipCompile,
+    [string]$BinDir = ""
+)
+
+$ErrorActionPreference = "Stop"
+$Scale = $Scale.ToLowerInvariant()
+
+# Work cleanly whether script is in project root (with .\src\) or inside .\src\ itself
+$RootDir = $PSScriptRoot
+if (Test-Path (Join-Path $RootDir "src\ds_forge.c")) {
+    $SrcDir = Join-Path $RootDir "src"
+} elseif (Test-Path (Join-Path $RootDir "ds_forge.c")) {
+    $SrcDir = $RootDir
+} else {
+    throw "Could not find ds_forge.c in '$RootDir' or '$RootDir\src'."
+}
+
+if (-not $BinDir) { $BinDir = Join-Path $RootDir "bin" }
+if (-not $OutDir) { $OutDir = Join-Path $RootDir ("build\sys-{0:D3}" -f $SystemId) }
+New-Item -ItemType Directory -Force -Path $BinDir, $OutDir | Out-Null
+
+function Import-MsvcX64Env {
+    if (Get-Command cl.exe -ErrorAction SilentlyContinue) { return }
+
+    $vcvars = $null
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $inst = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+        if ($inst) {
+            $cand = Join-Path $inst "VC\Auxiliary\Build\vcvars64.bat"
+            if (Test-Path $cand) { $vcvars = $cand }
+        }
+    }
+
+    if (-not $vcvars) {
+        $roots = @(
+            "${env:ProgramFiles}\Microsoft Visual Studio",
+            "${env:ProgramFiles(x86)}\Microsoft Visual Studio"
+        ) | Where-Object { $_ -and (Test-Path $_) }
+        foreach ($r in $roots) {
+            $found = Get-ChildItem -Path $r -Filter "vcvars64.bat" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $vcvars = $found.FullName; break }
+        }
+    }
+
+    if (-not $vcvars) {
+        throw @"
+MSVC C compiler (cl.exe) was not found on this PC.
+Install Visual Studio Build Tools with C++ desktop workload, then re-run:
+  winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+"@
+    }
+
+    Write-Host "Loading MSVC x64 environment from $vcvars ..." -ForegroundColor DarkCyan
+    $envLines = & cmd.exe /d /s /c "`"$vcvars`" >nul && set"
+    if ($LASTEXITCODE -ne 0) { throw "Failed to initialize vcvars64.bat" }
+    foreach ($line in $envLines) {
+        $eq = $line.IndexOf('=')
+        if ($eq -gt 0) {
+            $k = $line.Substring(0, $eq)
+            $v = $line.Substring($eq + 1)
+            [System.Environment]::SetEnvironmentVariable($k, $v, "Process")
+        }
+    }
+}
+
+if (-not $SkipCompile) {
+    Import-MsvcX64Env
+    Write-Host "=== Compiling C17 Win11 x64 Binaries ===" -ForegroundColor Cyan
+
+    $forgeSrc = @(
+        (Join-Path $SrcDir "ds_forge.c"),
+        (Join-Path $SrcDir "ds_bin.c"),
+        (Join-Path $SrcDir "ds_datalog.c"),
+        (Join-Path $SrcDir "coursetome_seed.c")
+    )
+    & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /DDS_BIN_WITH_SEED `
+        @forgeSrc /Fo:"$BinDir\" /Fe:"$BinDir\deepsky-forge.exe"
+    if ($LASTEXITCODE -ne 0) { throw "deepsky-forge.exe build failed" }
+
+    $hudSrc = @(
+        (Join-Path $SrcDir "ds_hud_win32.c"),
+        (Join-Path $SrcDir "ds_world.c"),
+        (Join-Path $SrcDir "ds_bin.c"),
+        (Join-Path $SrcDir "ds_vm.c"),
+        (Join-Path $SrcDir "ds_datalog.c"),
+        (Join-Path $SrcDir "coursetome_seed.c")
+    )
+    & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /DDS_BIN_WITH_SEED /DDS_HUD_MAIN `
+        @hudSrc user32.lib gdi32.lib /Fo:"$BinDir\" /Fe:"$BinDir\deepsky.exe"
+    if ($LASTEXITCODE -ne 0) { throw "deepsky.exe build failed" }
+}
+
+$forge  = (Resolve-Path -LiteralPath (Join-Path $BinDir "deepsky-forge.exe")).Path
+$absOut = (Resolve-Path -LiteralPath $OutDir).Path
+
+Write-Host "`n=== Stage 0: Coursetome Ruleset ===" -ForegroundColor Cyan
+& $forge build-core --out "$absOut\core.bin" --seed $WorldSeed
+if ($LASTEXITCODE -ne 0) { throw "Stage 0 failed" }
+
+Write-Host "`n=== Stage 1: Solar System Plan & Contracts ===" -ForegroundColor Cyan
+& $forge plan-system --seed $WorldSeed --system $SystemId --out $absOut
+if ($LASTEXITCODE -ne 0) { throw "Stage 1 failed" }
+
+Write-Host "`n=== Stage 2: Parallel Planet Forge (Scale: $Scale) ===" -ForegroundColor Cyan
+$contracts = Get-ChildItem -LiteralPath "$absOut\contracts" -Filter '*.contract.bin' -File
+if (-not $contracts) { throw "Stage 2 found no contracts" }
+$failed = $contracts | ForEach-Object -Parallel {
+    $c = $_.FullName
+    $slug = $_.BaseName -replace '\.contract$', ''
+    $dest = Join-Path $using:absOut "$slug.bin"
+    try {
+        $log = & $using:forge build-planet --contract $c --out $dest --scale $using:Scale 2>&1
+        if ($LASTEXITCODE -ne 0) { "$slug ($log)" }
+        else { Write-Host $log }
+    } catch {
+        "$slug ($_)"
+    }
+} -ThrottleLimit ([Environment]::ProcessorCount)
+if ($failed) { throw "Stage 2 failed for $($failed -join ', ')" }
+
+Write-Host "`n=== Stage 3: Cross-Planet Verification & Hash Lock ===" -ForegroundColor Cyan
+& $forge verify-system --dir $absOut --system $SystemId
+if ($LASTEXITCODE -ne 0) { throw "Stage 3 failed" }
+
+Write-Host "`n=== Container Inspection ===" -ForegroundColor Cyan
+foreach ($file in 'core.bin', ("system-{0:D3}.bin" -f $SystemId), 'body-000-homeworld.bin') {
+    & $forge inspect (Join-Path $absOut $file)
+    if ($LASTEXITCODE -ne 0) { throw "Inspection failed for $file" }
+}
+
+Write-Host "`nDone! Run: & `"$BinDir\deepsky.exe`" `"$absOut`" $SystemId" -ForegroundColor Green

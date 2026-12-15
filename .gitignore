@@ -1,0 +1,13 @@
+# Native build products, generated systems, and local journeys
+/bin/
+/bin-*/
+/build/
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.bin
+*.delta
+*.tmp
+.vs/
+*.user
