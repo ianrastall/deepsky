@@ -85,20 +85,6 @@ if (-not $SkipCompile) {
     & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /DDS_BIN_WITH_SEED `
         @forgeSrc /Fo:"$BinDir\" /Fe:"$BinDir\deepsky-forge.exe"
     if ($LASTEXITCODE -ne 0) { throw "deepsky-forge.exe build failed" }
-
-    $hudSrc = @(
-        (Join-Path $SrcDir "ds_hud_win32.c"),
-        (Join-Path $SrcDir "ds_wireframe.c"),
-        (Join-Path $SrcDir "ds_world.c"),
-        (Join-Path $SrcDir "ds_routes.c"),
-        (Join-Path $SrcDir "ds_bin.c"),
-        (Join-Path $SrcDir "ds_vm.c"),
-        (Join-Path $SrcDir "ds_datalog.c"),
-        (Join-Path $SrcDir "coursetome_seed.c")
-    )
-    & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /DDS_BIN_WITH_SEED /DDS_HUD_MAIN `
-        @hudSrc user32.lib gdi32.lib /Fo:"$BinDir\" /Fe:"$BinDir\deepsky.exe"
-    if ($LASTEXITCODE -ne 0) { throw "deepsky.exe build failed" }
 }
 
 $forge  = (Resolve-Path -LiteralPath (Join-Path $BinDir "deepsky-forge.exe")).Path
@@ -139,4 +125,44 @@ foreach ($file in 'core.bin', ("system-{0:D3}.bin" -f $SystemId), 'body-000-home
     if ($LASTEXITCODE -ne 0) { throw "Inspection failed for $file" }
 }
 
-Write-Host "`nDone! Run: & `"$BinDir\deepsky.exe`" `"$absOut`" $SystemId" -ForegroundColor Green
+if ($SkipCompile) {
+    Write-Host "Verified external world in $absOut. Run without -SkipCompile to embed it." -ForegroundColor Green
+    return
+}
+
+Write-Host "=== Stage 4: Standalone game and Windows icon ===" -ForegroundColor Cyan
+$BinDir = (Resolve-Path -LiteralPath $BinDir).Path
+$iconSrc = Join-Path (Split-Path -Parent $SrcDir) 'tools\make_icon.c'
+Push-Location -LiteralPath $BinDir
+try {
+    & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /MT $iconSrc /Fe:make_icon.exe
+    if ($LASTEXITCODE) { throw 'Icon builder compilation failed' }
+    & .\make_icon.exe
+    if ($LASTEXITCODE) { throw 'Icon generation failed' }
+
+    # RC resolves the icon here and the verified pack files in the world directory.
+    @(
+        ('#define DS_SYSTEM_FILE "system-{0:D3}.bin"' -f $SystemId)
+        '#include "deepsky.rc"'
+    ) | Set-Content -LiteralPath 'world.rc' -Encoding ascii
+    & rc.exe /nologo /i $SrcDir /i $absOut /fo DeepSky.res world.rc
+    if ($LASTEXITCODE) { throw 'Windows resource compilation failed' }
+
+    $hudSrc = @(
+        (Join-Path $SrcDir "ds_hud_win32.c"),
+        (Join-Path $SrcDir "ds_wireframe.c"),
+        (Join-Path $SrcDir "ds_world.c"),
+        (Join-Path $SrcDir "ds_routes.c"),
+        (Join-Path $SrcDir "ds_bin.c"),
+        (Join-Path $SrcDir "ds_vm.c"),
+        (Join-Path $SrcDir "ds_datalog.c"),
+        (Join-Path $SrcDir "coursetome_seed.c")
+    )
+    & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /MT /DDS_BIN_WITH_SEED /DDS_HUD_MAIN /DDS_EMBEDDED_SYSTEM_ID=$SystemId `
+        @hudSrc DeepSky.res user32.lib gdi32.lib /Fe:DeepSky.exe
+    if ($LASTEXITCODE) { throw 'DeepSky.exe build failed' }
+} finally {
+    Pop-Location
+}
+
+Write-Host "Standalone game ready in $BinDir\DeepSky.exe" -ForegroundColor Green

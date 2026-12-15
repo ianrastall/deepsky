@@ -2,7 +2,15 @@
 
 The root build script compiles the C17 sources in `src/` for Windows x64. The local Git tag `before-consolidation` preserves both original source trees. Generated worlds, journeys, and native build products stay outside version control.
 
-## Build and play
+## Play on Windows x64
+
+Copy **DeepSky.exe** anywhere and open it. The EXE contains the rules, five bodies, artwork, and Windows icon. It reads the world directly from the executable and needs no installer or companion files.
+
+For a permanent shortcut, keep the EXE in a stable folder such as `%LOCALAPPDATA%\Programs\DeepSky v3` and pin it to the taskbar. You can move a separate copy freely. If you move the pinned copy, update its shortcut.
+
+**Ctrl+S** saves progress under `%LOCALAPPDATA%\DeepSky v3`. All copies of the same world use the same save on your Windows account. To continue on another PC, copy the matching save there too.
+
+## Build
 
 Use PowerShell 7 and Visual Studio with the Desktop development with C++ workload. Run from the project root.
 
@@ -11,14 +19,21 @@ Use PowerShell 7 and Visual Studio with the Desktop development with C++ workloa
 .\bin\deepsky.exe
 ```
 
-The default quick build writes executables to `bin/` and a five-body system to `build/sys-001/`. Close instances using those paths before rebuilding, or choose separate directories for both outputs.
+The default quick build writes the game to `bin/DeepSky.exe` and generates the world in `build/sys-001/`. The build verifies the world, draws ten icon sizes using `tools/make_icon.c`, and embeds both as Windows resources. Only the game EXE needs to be distributed. Close instances using those paths before rebuilding, or choose separate directories for both outputs.
 
 ```powershell
 .\build-system.ps1 -Scale standard -SystemId 7 -BinDir .\bin-alt -OutDir '.\build\second world'
+.\bin-alt\DeepSky.exe
+```
+
+To play a world on disk, including an earlier journey, pass its folder and optional decimal system ID (default 1). Launching without arguments always uses the embedded world.
+
+```powershell
+.\bin\DeepSky.exe .\build\sys-001 1
 .\bin-alt\deepsky.exe '.\build\second world' 7
 ```
 
-Use `-SkipCompile` to reuse an existing forge executable. Available scales are `quick`, `standard`, and `dense`. The default output directory follows the system ID. The HUD accepts a world directory and optional decimal system ID, which defaults to 1.
+Use `-SkipCompile` to generate external files with an existing forge executable. Rebuild without that switch to update the embedded world. Available scales are `quick`, `standard`, and `dense`. The default output directory follows the system ID.
 
 ## Exploring
 
@@ -49,7 +64,7 @@ See the [dark tables](docs/tables.png), [expanded observatory](docs/observatory.
 
 ## Room illustration guide
 
-All drawing data compiles into the game. The screenshots in this guide are for reference only. The game reads its usual world and save files.
+All drawing data compiles into the game. The screenshots in this guide are for reference only.
 
 | Clock gallery | Conservatory |
 | --- | --- |
@@ -82,7 +97,9 @@ When a planet loads, DeepSky indexes its links, mechanisms, and locks by site in
 
 ## Saves
 
-Each world directory holds one `journey.delta`. Use a separate directory for each seed and scale. Rebuilding replaces the generated files and leaves the save in place. New saves record the system manifest hash and random generator state. If the save cannot be read or belongs to another world, startup stops to protect it. Restore the matching build or move the save aside to start fresh.
+The standalone game creates `%LOCALAPPDATA%\DeepSky v3\journey-<system>-<manifest hash>.delta` on the first save. Different worlds have independent saves. Opening a world folder explicitly uses its original `journey.delta` in that folder. The standalone game does not automatically import older journeys.
+
+Use a separate external directory for each seed and scale. Rebuilding replaces the generated files and leaves the save in place. New saves record the system manifest hash and random generator state. If the save cannot be read or belongs to another world, startup stops to protect it. Restore the matching build or move the save aside to start fresh.
 
 Older saves lack the manifest hash and random state. They can still load with a matching seed and system ID. Keep the original scale. Previously unscoped lock, link, and mechanism records are attributed to Homeworld because their original planet cannot be recovered.
 
@@ -92,4 +109,6 @@ Older saves lack the manifest hash and random state. They can still load with a 
 .\tests\run.ps1
 ```
 
-The runner builds an isolated quick world and runs the container, Datalog, VM, and world tests. It checks indexed navigation against a full scan, exercises travel and refueling, and verifies that invalid forge inputs and failed workers stop the build. Offscreen Windows tests check rendering, GDI object counts, and clicks on the view, directions, exits, and fuel controls. The runner removes its temporary outputs on exit.
+The runner builds an isolated quick world and runs the container, Datalog, VM, and world tests. It checks indexed navigation against a full scan, exercises travel and refueling, and verifies that invalid forge inputs and failed workers stop the build. Offscreen Windows tests check rendering, GDI object counts, and clicks on the view, directions, exits, and fuel controls.
+
+The standalone tests open all embedded bodies, save and resume in a disposable profile, and launch a renamed EXE in an otherwise empty folder. They check both window icons and verify that the game leaves no files beside the EXE. The runner removes its temporary outputs on exit.

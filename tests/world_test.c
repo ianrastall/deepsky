@@ -1,4 +1,6 @@
 /* Run via tests/run.ps1 in a disposable quick world. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include "ds_world.h"
 #include <assert.h>
 #include <stdio.h>
@@ -322,7 +324,32 @@ static void test_save(void) {
     assert(!ds_world_open(&w, "test world", 7, NULL, NULL, NULL, NULL));
 }
 
+static void test_embedded_world(void) {
+    /* Isolate saves even when this test is launched outside the runner. */
+    assert(CreateDirectoryW(L"test profile Ω", NULL));
+    assert(SetEnvironmentVariableW(L"LOCALAPPDATA", L"test profile Ω"));
+    assert(ds_world_open(&w, NULL, 7, NULL, NULL, NULL, NULL));
+    assert(w.embedded && !w.has_delta_file && w.planet.body_id == 0);
+    assert(!w.core.bin.map_handle && !w.sys.bin.map_handle);
+    assert(GetFileAttributesW(L"test profile Ω\\DeepSky v3") == INVALID_FILE_ATTRIBUTES);
+    for (uint16_t id = 0; id < 5; ++id) {
+        assert(ds_world_enter(&w, id, 0, 0, 0));
+        assert(w.planet.body_id == id && !w.planet.bin.map_handle);
+    }
+    assert(ds_world_enter(&w, 1, 0, 0, 2));
+    assert(ds_world_save_delta(&w, 2, -1, 3, 1) == DS_BIN_OK);
+    assert(strstr(w.save_path, "\\DeepSky v3\\journey-007-"));
+    ds_world_close(&w);
+    uint8_t hero, facing;
+    int8_t x, y;
+    assert(ds_world_open(&w, NULL, 7, &hero, &x, &y, &facing));
+    assert(w.has_delta_file && w.planet.body_id == 1 && w.cur_space->space_id == 2);
+    assert(hero == 2 && x == -1 && y == 3 && facing == 1);
+    ds_world_close(&w);
+}
+
 int main(void) {
+    test_embedded_world();
     test_interlocks();
     test_starts();
     test_stranded_routes();

@@ -78,6 +78,7 @@ typedef struct {
 } DsBinFile;
 
 int         ds_bin_open(DsBinFile *bin, const char *path_utf8);
+int         ds_bin_open_resource(DsBinFile *bin, uint16_t id);
 void        ds_bin_close(DsBinFile *bin);
 bool        ds_bin_matches_planet(const DsBinFile *bin, uint64_t seed, uint16_t system_id, uint16_t body_id);
 const void *ds_bin_section(const DsBinFile *bin, uint32_t tag,

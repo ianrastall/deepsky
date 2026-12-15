@@ -115,6 +115,8 @@ typedef struct {
 /* Complete live campaign session */
 typedef struct {
     char          sys_dir[260];
+    char          save_path[1024];
+    bool          embedded;
     uint16_t      system_id;
     bool          has_delta_file;
     uint64_t      last_save_hash;
@@ -156,7 +158,7 @@ typedef struct {
     uint32_t      dterm_count;
 } DsWorld;
 
-/* Lifecycle & Save/Load */
+/* NULL sys_dir selects the EXE resources and the user's local save folder. */
 bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
                    uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing);
 void ds_world_close(DsWorld *w);

@@ -1,10 +1,6 @@
 /* ds_hud_win32.c — DeepSky v3 Native Win11 x64 Live Rulebook HUD (C17, Full Per-Monitor DPI)
  *
- * Build full runnable executable (MSVC Win11 x64):
- *   cl /nologo /utf-8 /std:c17 /W4 /WX /O2 /DDS_BIN_WITH_SEED /DDS_HUD_MAIN ^
- *      src\ds_hud_win32.c src\ds_world.c src\ds_routes.c src\ds_bin.c src\ds_vm.c ^
- *      src\ds_datalog.c src\coursetome_seed.c src\ds_wireframe.c ^
- *      user32.lib gdi32.lib /Fe:bin\deepsky.exe
+ * build-system.ps1 compiles the verified world and icon into the executable.
  */
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
@@ -12,6 +8,7 @@
 #include <windows.h>
 
 #include "ds_hud_win32.h"
+#include "ds_resources.h"
 #include "ds_wireframe.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1321,13 +1318,13 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
     } else if (app->right_page == DS_RPAGE_MODULES) {
         int hdr_h = sc(g, 20);
         draw_text_u8(dc, g->f_caps, th->ink, cx, cy, rr, cy + hdr_h,
-                     DT_LEFT | DT_VCENTER | DT_SINGLELINE, "MOUNTED WIN32 MAPVIEWOFFILE PACKS");
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE, w->embedded ? "EMBEDDED WORLD" : "WORLD FILES");
         char mbuf[512];
         snprintf(mbuf, sizeof(mbuf),
                  "core.bin        %8llu B   XXH64 0x%016llX\n"
                  "system-%03u.bin  %8llu B   XXH64 0x%016llX  (%u bodies)\n"
                  "%-15s %8llu B   XXH64 0x%016llX  (%u sites, %u locks)\n"
-                 "journey.delta   %s  (DSPC=%u, DLAW=%u, DTRM=%u)\n\n"
+                 "Journey   %s  (DSPC=%u, DLAW=%u, DTRM=%u)\n\n"
                  "Display: %d%% DPI (%d%% user zoom)   Theme: %s (F9)",
                  (unsigned long long)w->core.bin.header->total_bytes, (unsigned long long)w->core.bin.header->content_hash,
                  (unsigned)w->system_id, (unsigned long long)w->sys.bin.header->total_bytes,
@@ -1460,7 +1457,7 @@ static void handle_click(DsHudApp *app, int x, int y) {
                 int rc = ds_world_save_delta(&app->world, app->focused_hero, app->pos_x, app->pos_y, app->facing);
                 if (rc == DS_BIN_OK) {
                     snprintf(app->banner_note, sizeof(app->banner_note),
-                             "Saved journey.delta (XXH64 0x%016llX).",
+                             "Journey saved (XXH64 0x%016llX).",
                              (unsigned long long)app->world.last_save_hash);
                 } else {
                     snprintf(app->banner_note, sizeof(app->banner_note), "Save failed (rc=%d).", rc);
@@ -1594,7 +1591,7 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 int rc = ds_world_save_delta(&app->world, app->focused_hero, app->pos_x, app->pos_y, app->facing);
                 if (rc == DS_BIN_OK) {
                     snprintf(app->banner_note, sizeof(app->banner_note),
-                             "Saved journey.delta (XXH64 0x%016llX).",
+                             "Journey saved (XXH64 0x%016llX).",
                              (unsigned long long)app->world.last_save_hash);
                 } else {
                     snprintf(app->banner_note, sizeof(app->banner_note), "Save failed (rc=%d).", rc);
@@ -1681,7 +1678,8 @@ int ds_hud_run(const char *sys_dir, uint16_t system_id) {
         char emsg[1280];
         snprintf(emsg, sizeof(emsg),
                  "DeepSky v3 could not open world data.\n\nDirectory: %s\nSystem: %u\nDetail: %s",
-                 sys_dir, system_id, st->app.world.last_err[0] ? st->app.world.last_err : "unknown error");
+                 sys_dir ? sys_dir : "Inside DeepSky.exe", system_id,
+                 st->app.world.last_err[0] ? st->app.world.last_err : "unknown error");
         MessageBoxA(NULL, emsg, "DeepSky v3", MB_ICONERROR);
         free(st);
         return 1;
@@ -1697,14 +1695,19 @@ int ds_hud_run(const char *sys_dir, uint16_t system_id) {
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = hud_wndproc;
     wc.hInstance = hinst;
+    wc.hIcon = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(DS_APP_ICON), IMAGE_ICON,
+                                GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
+    wc.hIconSm = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(DS_APP_ICON), IMAGE_ICON,
+                                  GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); /* IDC_ARROW */
     wc.lpszClassName = L"DeepSkyV3LiveHud";
     RegisterClassExW(&wc);
 
     HWND hwnd = CreateWindowExW(0u, wc.lpszClassName, L"DeepSky v3 — Coursetome",
-                                WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE,
+                                WS_OVERLAPPEDWINDOW,
                                 CW_USEDEFAULT, CW_USEDEFAULT, 1440, 860, NULL, NULL, hinst, st);
     if (!hwnd) { ds_world_close(&st->app.world); free(st); return 1; }
+    ShowWindow(hwnd, SW_SHOWMAXIMIZED);
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0u, 0u) > 0) {
@@ -1716,55 +1719,22 @@ int ds_hud_run(const char *sys_dir, uint16_t system_id) {
 }
 
 #ifdef DS_HUD_MAIN
-static bool has_system_bin(const char *dir) {
-    char probe[700];
-    snprintf(probe, sizeof(probe), "%s\\system-001.bin", dir);
-    return GetFileAttributesA(probe) != INVALID_FILE_ATTRIBUTES;
-}
-
-int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show) {
+int WINAPI wWinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show) {
     (void)h; (void)p; (void)cmd; (void)show;
-    char dir[600];
-    dir[0] = '\0';
+    if (__argc == 1) return ds_hud_run(NULL, DS_EMBEDDED_SYSTEM_ID);
 
-    /* Use the CRT's parsed arguments so quoted directories may contain spaces. */
-    if (__argc > 1) {
-        unsigned long sid = 1;
-        if (__argc >= 3) {
-            char *end;
-            sid = strtoul(__argv[2], &end, 10);
-            if (__argc > 3 || __argv[2][0] < '0' || __argv[2][0] > '9' || *end || sid > UINT16_MAX) {
-                MessageBoxA(NULL, "Usage: deepsky.exe [directory [system-id]]", "DeepSky v3", MB_ICONERROR);
-                return 1;
-            }
-        }
-        return ds_hud_run(__argv[1], (uint16_t)sid);
-    }
-
-    {
-        char exe_dir[512];
-        exe_dir[0] = '\0';
-        DWORD n = GetModuleFileNameA(NULL, exe_dir, (DWORD)sizeof(exe_dir));
-        if (n > 0u && n < (DWORD)sizeof(exe_dir)) {
-            char *slash = strrchr(exe_dir, '\\');
-            if (slash) *slash = '\0';
-        }
-
-        char cand[5][600];
-        snprintf(cand[0], sizeof(cand[0]), "build\\sys-001");
-        snprintf(cand[1], sizeof(cand[1]), ".");
-        snprintf(cand[2], sizeof(cand[2]), "%s\\..\\build\\sys-001", exe_dir[0] ? exe_dir : ".");
-        snprintf(cand[3], sizeof(cand[3]), "%s\\build\\sys-001", exe_dir[0] ? exe_dir : ".");
-        snprintf(cand[4], sizeof(cand[4]), "%s", exe_dir[0] ? exe_dir : ".");
-
-        snprintf(dir, sizeof(dir), "%s", cand[0]);
-        for (int i = 0; i < 5; ++i) {
-            if (has_system_bin(cand[i])) {
-                snprintf(dir, sizeof(dir), "%s", cand[i]);
-                break;
-            }
+    /* Explicit world folders keep their original journey.delta. */
+    unsigned long sid = 1;
+    if (__argc >= 3) {
+        wchar_t *end;
+        sid = wcstoul(__wargv[2], &end, 10);
+        if (__argc > 3 || __wargv[2][0] < L'0' || __wargv[2][0] > L'9' || *end || sid > UINT16_MAX) {
+            MessageBoxW(NULL, L"Usage: DeepSky.exe [directory [system-id]]", L"DeepSky v3", MB_ICONERROR);
+            return 1;
         }
     }
-    return ds_hud_run(dir, 1u);
+    char dir[1024];
+    if (!WideCharToMultiByte(CP_UTF8, 0, __wargv[1], -1, dir, sizeof(dir), NULL, NULL)) return 1;
+    return ds_hud_run(dir, (uint16_t)sid);
 }
 #endif

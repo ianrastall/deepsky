@@ -289,6 +289,8 @@ static uint64_t win32_unix_utc_now(void) {
  * Win32 MapViewOfFile Zero-Copy Container Reader
  * ========================================================================= */
 
+static int validate_container(DsBinFile *bin);
+
 int ds_bin_open(DsBinFile *bin, const char *path_utf8) {
     memset(bin, 0, sizeof(*bin));
     wchar_t *wpath = utf8_to_wide(path_utf8);
@@ -327,6 +329,26 @@ int ds_bin_open(DsBinFile *bin, const char *path_utf8) {
     bin->map_handle  = mh;
     bin->base        = base;
     bin->size        = (size_t)fsize.QuadPart;
+    return validate_container(bin);
+}
+
+/* Windows owns the executable's resource pages for the process lifetime. */
+int ds_bin_open_resource(DsBinFile *bin, uint16_t id) {
+    memset(bin, 0, sizeof(*bin));
+    HRSRC res = FindResourceW(NULL, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)); /* RT_RCDATA */
+    if (!res) return DS_BIN_ERR_NOT_FOUND;
+    DWORD size = SizeofResource(NULL, res);
+    if (size < sizeof(DsFileHeader)) return DS_BIN_ERR_TOO_SMALL;
+    HGLOBAL loaded = LoadResource(NULL, res);
+    const void *data = loaded ? LockResource(loaded) : NULL;
+    if (!data) return DS_BIN_ERR_IO;
+    bin->base = data;
+    bin->size = size;
+    return validate_container(bin);
+}
+
+static int validate_container(DsBinFile *bin) {
+    const uint8_t *base = bin->base;
     bin->header      = (const DsFileHeader *)base;
 
     const DsFileHeader *h = bin->header;
@@ -394,7 +416,7 @@ bool ds_bin_matches_planet(const DsBinFile *bin, uint64_t seed, uint16_t system_
 }
 
 void ds_bin_close(DsBinFile *bin) {
-    if (bin->base)        UnmapViewOfFile(bin->base);
+    if (bin->map_handle && bin->base) UnmapViewOfFile(bin->base);
     if (bin->map_handle)  CloseHandle((HANDLE)bin->map_handle);
     if (bin->file_handle) CloseHandle((HANDLE)bin->file_handle);
     memset(bin, 0, sizeof(*bin));

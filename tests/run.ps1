@@ -24,7 +24,13 @@ try {
     Invoke-SelfTest 'vm_test' @('src/ds_vm.c', 'src/ds_datalog.c', 'src/coursetome_seed.c') @('/DDS_VM_SELFTEST')
     $runtime = @('src/ds_world.c', 'src/ds_routes.c', 'src/ds_bin.c', 'src/ds_datalog.c', 'src/ds_vm.c')
     Invoke-SelfTest 'view_test' (@('tests/view_test.c', 'src/ds_wireframe.c') + $runtime) @('user32.lib', 'gdi32.lib')
-    Invoke-SelfTest 'world_test' (@('tests/world_test.c') + $runtime)
+    Invoke-SelfTest 'world_test' (@('tests/world_test.c') + $runtime) @((Join-Path $bin 'DeepSky.res'))
+    New-Item -ItemType Directory -Path 'portable copy' | Out-Null
+    Copy-Item -LiteralPath "$bin\DeepSky.exe" -Destination 'portable copy\Renamed game.exe'
+    Invoke-SelfTest 'portable_test' @('tests/portable_test.c') @('user32.lib')
+    if (@(Get-ChildItem -LiteralPath 'portable copy' -Force).Count -ne 1) {
+        throw 'Standalone game wrote files beside the executable'
+    }
 
     $forge = Join-Path $bin 'deepsky-forge.exe'
     $manifest = Join-Path $world 'system-007.bin'

@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include "ds_world.h"
+#include "ds_resources.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -147,8 +148,9 @@ uint8_t ds_world_link_state(const DsWorld *w, const DsLinkRec *lk) {
  * ========================================================================= */
 
 static bool mount_core(DsCoreView *cv, const char *path, char *err, size_t err_cap) {
-    int rc = ds_bin_open(&cv->bin, path);
-    if (rc == DS_BIN_ERR_NOT_FOUND) {
+    int rc = path ? ds_bin_open(&cv->bin, path) : ds_bin_open_resource(&cv->bin, DS_CORE_DATA);
+    if (!path) path = "embedded core";
+    else if (rc == DS_BIN_ERR_NOT_FOUND) {
         int prc = ds_bin_pack_core_seed(path, 0x434F55525345544FULL);
         if (prc != DS_BIN_OK) {
             snprintf(err, err_cap, "core.bin open failed (rc=%d) and auto-pack failed (rc=%d): %s", rc, prc, path);
@@ -185,7 +187,8 @@ invalid:
 }
 
 static bool mount_system(DsSystemView *sv, const char *path, uint16_t system_id, char *err, size_t err_cap) {
-    int rc = ds_bin_open(&sv->bin, path);
+    int rc = path ? ds_bin_open(&sv->bin, path) : ds_bin_open_resource(&sv->bin, DS_WORLD_DATA);
+    if (!path) path = "embedded system";
     if (rc != DS_BIN_OK) {
         snprintf(err, err_cap, "system file open failed (rc=%d, win32=%lu): %s", rc, (unsigned long)GetLastError(), path);
         return false;
@@ -310,7 +313,9 @@ static bool mount_planet(DsWorld *w, uint16_t body_id) {
     snprintf(full_path, sizeof(full_path), "%s\\%s", w->sys_dir, fname);
 
     DsPlanetView next = {0};
-    int rc = ds_bin_open(&next.bin, full_path);
+    if (w->embedded && body_id > UINT16_MAX - DS_BODY_DATA) return false;
+    int rc = w->embedded ? ds_bin_open_resource(&next.bin, (uint16_t)(DS_BODY_DATA + body_id))
+                         : ds_bin_open(&next.bin, full_path);
     if (rc != DS_BIN_OK) {
         snprintf(w->last_err, sizeof(w->last_err), "planet open failed (rc=%d, win32=%lu): %s", rc, (unsigned long)GetLastError(), full_path);
         return false;
@@ -737,9 +742,28 @@ static bool load_delta_if_present(DsWorld *w, const char *delta_path,
     return true;
 }
 
+/* Embedded worlds share a save across moves/renames on the same account.
+ * Different seeds, system IDs and scales get independent journeys. */
+static bool local_save_path(DsWorld *w, bool create_dir, bool *missing) {
+    wchar_t dir[512];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, 512);
+    if (!n || n > 512 - _countof(L"\\DeepSky v3") || wcscat_s(dir, 512, L"\\DeepSky v3") != 0) return false;
+    if (create_dir && !CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    DWORD attr = GetFileAttributesW(dir);
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        if (!missing || GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+        *missing = true;
+    } else if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    char utf8[960];
+    if (!WideCharToMultiByte(CP_UTF8, 0, dir, -1, utf8, sizeof(utf8), NULL, NULL)) return false;
+    snprintf(w->save_path, sizeof(w->save_path), "%s\\journey-%03u-%016llX.delta", utf8, w->system_id,
+             (unsigned long long)w->sys.bin.header->content_hash);
+    return true;
+}
+
 int ds_world_save_delta(DsWorld *w, uint8_t focused_hero, int8_t pos_x, int8_t pos_y, uint8_t facing) {
-    char dpath[512];
-    snprintf(dpath, sizeof(dpath), "%s\\journey.delta", w->sys_dir);
+    if (w->embedded && !local_save_path(w, true, NULL)) return DS_BIN_ERR_IO;
+    const char *dpath = w->save_path;
 
     DsSaveMeta meta;
     memset(&meta, 0, sizeof(meta));
@@ -820,26 +844,33 @@ static bool start_homeworld(DsWorld *w) {
 bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
                    uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing) {
     memset(w, 0, sizeof(*w));
-    if (!sys_dir || strlen(sys_dir) >= sizeof(w->sys_dir)) {
+    w->embedded = sys_dir == NULL;
+    if (sys_dir && strlen(sys_dir) >= sizeof(w->sys_dir)) {
         snprintf(w->last_err, sizeof(w->last_err), "Invalid or overly long world directory.");
         return false;
     }
-    snprintf(w->sys_dir, sizeof(w->sys_dir), "%s", sys_dir);
+    if (sys_dir) snprintf(w->sys_dir, sizeof(w->sys_dir), "%s", sys_dir);
     w->system_id = system_id;
 
     if (!ds_dl_init(&w->datalog, 256u)) return false;
 
-    char core_path[512], sys_path[512], delta_path[512];
-    snprintf(core_path,  sizeof(core_path),  "%s\\core.bin",         sys_dir);
-    snprintf(sys_path,   sizeof(sys_path),   "%s\\system-%03u.bin",  sys_dir, (unsigned)system_id);
-    snprintf(delta_path, sizeof(delta_path), "%s\\journey.delta",    sys_dir);
-
-    if (!mount_system(&w->sys, sys_path, system_id, w->last_err, sizeof(w->last_err))) goto fail;
-    if (!mount_core(&w->core, core_path, w->last_err, sizeof(w->last_err))) goto fail;
+    char core_path[512], sys_path[512];
+    bool missing = false;
+    if (sys_dir) {
+        snprintf(core_path, sizeof(core_path), "%s\\core.bin", sys_dir);
+        snprintf(sys_path, sizeof(sys_path), "%s\\system-%03u.bin", sys_dir, (unsigned)system_id);
+        snprintf(w->save_path, sizeof(w->save_path), "%s\\journey.delta", sys_dir);
+    }
+    if (!mount_system(&w->sys, sys_dir ? sys_path : NULL, system_id, w->last_err, sizeof(w->last_err))) goto fail;
+    if (!mount_core(&w->core, sys_dir ? core_path : NULL, w->last_err, sizeof(w->last_err))) goto fail;
+    if (w->embedded && !local_save_path(w, false, &missing)) {
+        snprintf(w->last_err, sizeof(w->last_err), "Cannot access the DeepSky v3 save folder in Local AppData.");
+        goto fail;
+    }
 
     spawn_fresh_party(w);
 
-    if (!load_delta_if_present(w, delta_path, out_focused_hero, out_pos_x, out_pos_y, out_facing)) goto fail;
+    if (!missing && !load_delta_if_present(w, w->save_path, out_focused_hero, out_pos_x, out_pos_y, out_facing)) goto fail;
     if (!w->has_delta_file) {
         if (start_homeworld(w)) return true;
         goto fail;
