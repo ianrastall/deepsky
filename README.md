@@ -26,19 +26,44 @@ Use `-SkipCompile` to reuse an existing forge executable. Available scales are `
 
 The game opens in **View** with the **Map** alongside it. The line art is drawn from the current location, facing, exits, and room conditions. Try turning at Hub Landing, operating a valve, or visiting a flooded room. Drawing a scene leaves the simulation's random sequence intact.
 
+The copper buttons are actions. Teal buttons are routes and port services. A numbered marker in the picture works like the matching button. Hover over either to highlight the other. The result of your last action appears just above the buttons.
+
 | Control | Action |
 | --- | --- |
 | **V**, **←** / **→** | Open View or turn a quarter turn. |
 | **↑** / **↓** | Step the camera within the room. Use an exit to travel. |
-| **Space** or click the drawing | Expand the view or return to the panels. **Esc** also returns. |
+| **Space** or click an unmarked area | Expand the drawing for a clear view without markers. **Esc** returns to the panels. |
 | **M** | Show the survey plan. Click a green room to travel or a preview to turn. Select **SOLIS** in the location trail for orbital routes. |
 | **W**, **1–8** | Show all exits or use the numbered actions and routes. |
 | **H**, **F** | Check the hull and launch options or buy fuel at a port. |
 | **F1–F5**, **Ctrl+D** | Focus a party member or drop at a random site. |
 | **F9**, **F11**, **Ctrl +/−** | Switch theme, toggle fullscreen, or adjust interface scale. |
+| **Ctrl+0** | Return to the default text size. |
+| **Wheel**, **PgUp** / **PgDn** | Scroll long tables in the Record and Character pages. |
 | **Ctrl+S** | Save the journey. Closing the window does not save automatically. |
 
-More views from the renderer include the [expanded observatory](docs/observatory.png), [flooded valve room](docs/flood.png), and [coast](docs/sea.png).
+See the [dark tables](docs/tables.png), [expanded observatory](docs/observatory.png), [flooded valve room](docs/flood.png), and [coast](docs/sea.png).
+
+## Room illustration guide
+
+All drawing data compiles into the game. The screenshots in this guide are for reference only. The game reads its usual world and save files.
+
+| Clock gallery | Conservatory |
+| --- | --- |
+| ![Clockwork, weights, crystals, and a chest](docs/clock.png) | ![Glazed screen, ferns and alchemical still](docs/garden.png) |
+
+The [numeric tables](src/ds_room_data.inc) define shape coordinates, the prop list and 12 room arrangements. The [drawing routines](src/ds_room_art.inc) handle repeated geometry such as clock teeth and fern leaves. The [renderer](src/ds_wireframe.c) places the pieces in perspective. Doors, stairs and working mechanisms take priority over decoration.
+
+Each row of `styles` gives the light, wall panel, principal feature, four corner objects and two rear objects. For example, `{0, 1, 1, {2, 1, 5, 10}, {0, 3}}` pairs hanging lamps and a mechanical clock with a telescope, chest, candlestand, balance, fern and crystals. Only the visible pieces are drawn. The level and room determine the arrangement, so turning or stepping does not reroll the room.
+
+| Table field | Values |
+| --- | --- |
+| Light | 0 lantern, 1 globe, 2 chandelier |
+| Wall panel | 0 pennant or vent, 1 glass, 2 fretwork |
+| Principal feature | 0 books, 1 clock, 2 conservatory, 3 organ, 4 aquarium, 5 observatory shelves |
+| Prop | 0 fern, 1 chest, 2 telescope, 3 crystals, 4 still, 5 candlestand, 6 specimen, 7 urn, 8 hourglass, 9 harp, 10 balance |
+
+To add a fixed object, append its drawing records using the existing `BLOCK`, `ROUND`, `STROKE` and `PANEL` examples. Register the shape at the end of `props` to preserve existing IDs, use its index in a style, and recompile. The origin is the center of its base. Negative Y goes upward. Colors refer to palette entries shared between themes.
 
 ## Travel and fuel
 

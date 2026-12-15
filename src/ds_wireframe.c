@@ -5,6 +5,7 @@
 #define NOMINMAX
 #include "ds_wireframe.h"
 #include <math.h>
+#include <stdlib.h>
 
 #define PI 3.141592653589793
 typedef enum {
@@ -313,7 +314,39 @@ static void shelves(Plate *p, double x, double w) {
     }
 }
 
-static void passage(Plate *p, double x, bool shut, bool stair) {
+static void passage(Plate *p, double x, bool shut, bool stair, unsigned style) {
+    if (style && !shut) {
+        /* The rectangular lintel and chamfered hatch have their own profiles
+         * all the way down the corridor. */
+        box(p, NIGHT, EDGE, x - 77, -109, 154, 259);
+        for (int k = 0; k < 5; ++k) {
+            double s = pow(.68, k), width = 68 * s;
+            box(p, SHADE, INK, x - width, -89 * s, 2 * width, 239 * s);
+            for (int side = -1; side <= 1; side += 2) {
+                double u = x + side * width;
+                box(p, STONE, INK, u - 9 * s, -92 * s, 18 * s, 242 * s);
+                if (style == 2) {
+                    quad(p, SHADE, INK, u, -40 * s, u, -68 * s, x + side * 42 * s, -94 * s, x + side * 14 * s,
+                         -94 * s);
+                    box(p, GLOW, INK, u - 4 * s, -25 * s, 8 * s, 60 * s);
+                    for (int j = 0; j < 4; ++j) disc(p, BRASS, INK, u, (47 + 25 * j) * s, 3 * s);
+                } else {
+                    box(p, RUST, INK, u - 12 * s, 100 * s, 24 * s, 16 * s);
+                    box(p, RUST, INK, u - 12 * s, -67 * s, 24 * s, 12 * s);
+                }
+                line(p, MID, u, 150 * s, x + .68 * side * width, 102 * s);
+            }
+            box(p, style == 1 ? RUST : STONE, INK, x - 83 * s, -103 * s, 166 * s, 16 * s);
+            box(p, style == 1 ? BRASS : GLOW, INK, x - 23 * s, -100 * s, 46 * s, 10 * s);
+        }
+        box(p, NIGHT, INK, x - 12, -15, 24, 48);
+        if (stair)
+            for (int i = 0; i < 12; ++i) {
+                double s = 1 / (1 + .095 * i);
+                box(p, STONE, INK, x - 58 * s, 150 * s - 10 * s * s, 116 * s, 10 * s * s);
+            }
+        return;
+    }
     disc(p, SHADE, INK, x, -40, 69);
     box(p, SHADE, SHADE, x - 69, -40, 138, 190);
     arch(p, x, -40, 69, 69, 17, 15);
@@ -419,7 +452,9 @@ static void masonry(Plate *p) {
     box(p, SHADE, INK, -260, 135, 520, 15);
 }
 
-static void wall_bay(Plate *p, double far_s, double near_s, int side, bool door, bool closed) {
+#include "ds_room_art.inc"
+
+static void wall_bay(Plate *p, double far_s, double near_s, int side, bool door, bool closed, unsigned panel) {
     double a = 260 * side * far_s, b = 260 * side * near_s;
     quad(p, STONE, INK, a, -120 * far_s, b, -120 * near_s, b, 150 * near_s, a, 150 * far_s);
     int n = p->metal ? 4 : 11;
@@ -453,6 +488,8 @@ static void wall_bay(Plate *p, double far_s, double near_s, int side, bool door,
             }
         quad(p, RUST, INK, a, -52 * f, b, -52 * g, b, -44 * g, a, -44 * f);
         line(p, BRASS, a, -43 * f, a, 148 * f);
+    } else if (panel) {
+        inset(p, a, b, f, g, panel == 1);
     } else if (p->metal) {
         quad(p, SHADE, INK, a, -41 * f, b, -41 * g, b, 62 * g, a, 62 * f);
         for (int j = 0; j < 11; ++j) {
@@ -476,10 +513,23 @@ static void wall_bay(Plate *p, double far_s, double near_s, int side, bool door,
     }
 }
 
-static void rib(Plate *p, double s) {
-    arch(p, 0, -88 * s, 242 * s, 79 * s, 16 * s, p->metal ? 13 : 19);
+static void rib(Plate *p, double s, unsigned roof, bool end_wall) {
+    if (roof)
+        roof_frame(p, s, roof, end_wall);
+    else
+        arch(p, 0, -88 * s, 242 * s, 79 * s, 16 * s, p->metal ? 13 : 19);
     for (int side = -1; side <= 1; side += 2) {
         double x = side * 250 * s;
+        if (roof == 1) {
+            box(p, SHADE, EDGE, x - 12 * s, -101 * s, 24 * s, 251 * s);
+            for (int j = 0; j < 4; ++j) {
+                double y = (-98 + 72 * j) * s;
+                box(p, RUST, INK, x - 15 * s, y, 30 * s, 13 * s);
+                disc(p, BRASS, INK, x, y + 6 * s, 3 * s);
+            }
+            line(p, MID, x + 5 * s, -87 * s, x + 5 * s, 147 * s);
+            continue;
+        }
         box(p, STONE, EDGE, x - 9 * s, -89 * s, 18 * s, 239 * s);
         box(p, SHADE, INK, x - 6 * s, -82 * s, 4 * s, 220 * s);
         for (int j = 0; j < 4; ++j) {
@@ -527,11 +577,11 @@ static bool current_switch(const DsWorld *w) {
     return w->cur_mech->init_state != 0;
 }
 
-static void hall(Plate *p, const DsWorld *w, unsigned face) {
+static void hall(Plate *p, const DsWorld *w, unsigned face, DsViewAnchors *anchors) {
     const DsExitView *ways[4] = {0};
     const DsExitView *front[2] = {0};
     unsigned ahead = 0;
-    bool stairs = false;
+    const DsExitView *stairs = NULL;
     for (uint32_t i = 0; i < w->exit_count; ++i) {
         const DsExitView *e = &w->exits[i];
         if (e->way < 4) {
@@ -539,7 +589,7 @@ static void hall(Plate *p, const DsWorld *w, unsigned face) {
             if (!side && ahead < 2) front[ahead++] = e;
             ways[side] = e;
         }
-        if (e->way == 4 || e->way == 5) stairs = true;
+        if (e->way == 4 || e->way == 5) stairs = e;
     }
     bool gate = w->cur_lock && w->cur_lock->level_id == w->cur_space->level_id &&
                 w->cur_lock->space_id == w->cur_space->space_id;
@@ -551,7 +601,16 @@ static void hall(Plate *p, const DsWorld *w, unsigned face) {
     }
     bool port = ds_world_at_port(w);
     bool fixture = free_wall == 0 && !ahead;
-    bool library = false;
+    /* Stagger adjacent rooms, using the level seed to shift the sequence.
+     * Choices must not depend on how many random strokes were clipped. */
+    unsigned level = (uint32_t)(w->cur_level->seed >> 32);
+    unsigned room = w->cur_space->space_id;
+    unsigned corner = (face + (unsigned)(w->cur_space->seed >> 32)) % 4;
+    const RoomStyle *style = &styles[((level >> 12) + 1 + room) % (sizeof(styles) / sizeof(styles[0]))];
+    unsigned roof = port ? 0 : p->metal ? 2 : (level % 3 + room / 2) % 3;
+    unsigned light = port ? 0 : style->light;
+    unsigned feature = (style->feature + 3 * free_wall) % 6;
+    bool wide = false;
     bool lit = !p->metal || w->vm.space_ch[DS_SPCH_POWER] > 0;
     double s = zscale(p, 1);
     /* Ceiling ribs and the receding longitudinal seams. */
@@ -569,29 +628,66 @@ static void hall(Plate *p, const DsWorld *w, unsigned face) {
     if (ahead) {
         for (unsigned i = 0; i < ahead; ++i) {
             bool shut = front[i]->state == 1 || front[i]->state == 2;
-            passage(p, ahead == 1 ? 0 : i == 0 ? -97 : 97, shut, false);
+            double x = ahead == 1 ? 0 : i == 0 ? -97 : 97;
+            passage(p, x, shut, false, roof);
+            if (anchors) anchors->exits[front[i] - w->exits] = point(p, x, 101);
         }
     } else if (fixture && (gate || w->cur_mech)) {
         machine(p, gate ? ds_world_lock_is_solved(w, w->cur_lock->lock_id) : current_switch(w), gate);
+        if (anchors) {
+            if (gate)
+                anchors->lock = point(p, 0, 103);
+            else
+                anchors->inspect = point(p, 0, 103);
+        }
     } else if (fixture && (port || w->cur_space->space_kind == 6)) {
         oculus(p, 0, -9, 100);
+        if (anchors && !w->cur_mech) anchors->inspect = point(p, 0, 111);
     } else if (stairs && free_wall == (port ? 1u : 0u)) {
-        passage(p, 0, false, true);
-    } else if (free_wall > 0 || w->cur_space->space_kind == 1 || w->cur_space->space_kind == 5) {
-        library = true;
-        for (int i = -1; i <= 1; ++i) shelves(p, i * 127 - 59, 118);
-    } else if (w->cur_space->space_kind == 4) {
-        machine(p, w->vm.space_ch[DS_SPCH_POWER] > 50, false);
+        passage(p, 0, false, true, roof);
+        if (anchors) anchors->exits[stairs - w->exits] = point(p, 0, 101);
     } else {
-        oculus(p, 0, -22, 68);
-        shelves(p, -201, 92);
-        shelves(p, 109, 92);
+        if (port || (fixture && w->cur_space->space_kind == 5))
+            feature = 0;
+        else if (fixture && w->vm.space_ch[DS_SPCH_WATER] && room % 2 == 0)
+            feature = 4;
+        wide = true;
+        switch (feature) {
+        case 0:
+            for (int i = -1; i <= 1; ++i) shelves(p, i * 127 - 59, 118);
+            break;
+        case 1:
+            clockwork(p);
+            wide = false;
+            break;
+        case 2:
+            conservatory(p);
+            break;
+        case 3:
+            pipes(p);
+            break;
+        case 4:
+            aquarium(p);
+            break;
+        default:
+            oculus(p, 0, -22, 68);
+            shelves(p, -201, 92);
+            shelves(p, 109, 92);
+            break;
+        }
+        if (anchors && !w->cur_mech) anchors->inspect = point(p, 0, 119);
     }
-    if (ahead <= 1 && !library) {
-        crate(p, -202, 150, 1.05);
-        crate(p, -193, 92, .71);
-        barrel(p, 163, 144, 1.04);
-        barrel(p, 201, 150, .82);
+    if (ahead <= 1 && !wide) {
+        if (port || corner == 1) {
+            crate(p, -202, 150, 1.05);
+            crate(p, -193, 92, .71);
+        } else
+            floor_piece(p, style->rear[corner % 2], -167, 149, .78);
+        if (port || corner == 2) {
+            barrel(p, 163, 144, 1.04);
+            barrel(p, 201, 150, .82);
+        } else
+            floor_piece(p, style->rear[1 - corner % 2], 167, 149, .77);
     }
     p->scale = scale;
     for (int bay = 0; bay < 5; ++bay) {
@@ -599,19 +695,32 @@ static void hall(Plate *p, const DsWorld *w, unsigned face) {
         if (a * 225 > p->half_w) break;
         for (int side = -1; side <= 1; side += 2) {
             const DsExitView *e = ways[side == 1 ? 1 : 3];
-            wall_bay(p, a, b, side, bay == 1 && e, e && (e->state == 1 || e->state == 2));
+            unsigned panel = port ? 0 : (style->screen + bay / 2) % 3;
+            wall_bay(p, a, b, side, bay == 1 && e, e && (e->state == 1 || e->state == 2), panel);
+            if (anchors && bay == 1 && e) {
+                int n = 0;
+                for (uint32_t i = 0; i < w->exit_count; ++i) {
+                    if (w->exits[i].way == e->way)
+                        anchors->exits[i] = point(p, side * 250 * (a + b) / 2, (46 - 105 * n++) * a);
+                }
+            }
         }
-        rib(p, a);
+        rib(p, a, roof, bay == 0);
     }
-    for (int side = -1; side <= 1; side += 2) lamp(p, side * 150 * s, -64 * s, 1.13 * s, lit);
+    for (int side = -1; side <= 1; side += 2) {
+        if (light)
+            pendant(p, side * 156 * s, -69 * s, 1.08 * s, light, lit);
+        else
+            lamp(p, side * 150 * s, -64 * s, 1.13 * s, lit);
+    }
     double near_s = zscale(p, .61);
     if (port && fixture && !ways[3]) {
         armillary(p, -188 * near_s, 139 * near_s, near_s);
-    } else if (w->cur_space->space_kind != 6 && !ways[3]) {
-        barrel(p, -210 * near_s, 143 * near_s, 1.24 * near_s);
-        crate(p, -189 * near_s, 150 * near_s, .88 * near_s);
+    } else if (!ways[3]) {
+        floor_piece(p, style->corners[corner], -181 * near_s, 145 * near_s, near_s);
     }
-    if (!ways[1] && p->metal) crate(p, 155 * near_s, 150 * near_s, near_s);
+    if (!ways[1] && (room % 2 || ways[3]))
+        floor_piece(p, style->corners[(corner + 1) % 4], 177 * near_s, 146 * near_s, near_s);
     if (w->vm.space_ch[DS_SPCH_WATER]) water(p, w->vm.space_ch[DS_SPCH_WATER], s);
 }
 
@@ -662,6 +771,10 @@ static void landscape(Plate *p, unsigned water_level) {
     double x = pick(p, 300) - 150.0;
     for (int i = -6; i <= 6; ++i) spire(p, x + i * 32, 85, .38 + pick(p, 65) * .01);
     spire(p, x, 85, 1.45);
+    if (p->seed & 0x10000) {
+        Plate q = local_plate(p, x < 0 ? 245 : -245, -126, .86);
+        skyship(&q);
+    }
     if (water_level)
         water(p, water_level, 85 / (150 - 1.24 * water_level));
     else {
@@ -723,7 +836,9 @@ static void resolve_2x(uint32_t *pixels, int width, int height) {
     }
 }
 
-bool ds_wireframe_draw(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark) {
+bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark,
+                        DsViewAnchors *anchors) {
+    if (anchors) *anchors = (DsViewAnchors){0};
     int width = area.right - area.left, height = area.bottom - area.top;
     if (!world || !world->cur_space || width < 4 || height < 4) return false;
     int factor = (int64_t)width * height <= 2400000 ? 2 : 1;
@@ -768,9 +883,19 @@ bool ds_wireframe_draw(HDC target, RECT area, const DsWorld *world, unsigned fac
     }
     RECT bounds = {0, 0, w, h};
     FillRect(dc, &bounds, p->brush[PAPER]);
-    if (world->cur_level)
-        hall(p, world, facing & 3u);
-    else
+    if (world->cur_level) {
+        hall(p, world, facing & 3u, anchors);
+        if (anchors) {
+            POINT *pts[2 + DS_WORLD_MAX_EXITS] = {&anchors->inspect, &anchors->lock};
+            for (unsigned i = 0; i < world->exit_count; ++i) pts[2 + i] = &anchors->exits[i];
+            for (unsigned i = 0; i < 2 + world->exit_count; ++i) {
+                POINT *a = pts[i];
+                if (!a->x && !a->y) continue;
+                a->x = area.left + a->x / factor;
+                a->y = area.top + a->y / factor;
+            }
+        }
+    } else
         landscape(p, world->vm.space_ch[DS_SPCH_WATER]);
     GdiFlush();
     if (factor == 2) resolve_2x(pixels, width, height);
@@ -788,4 +913,8 @@ done:
         if (p->brush[i]) DeleteObject(p->brush[i]);
     }
     return ok;
+}
+
+bool ds_wireframe_draw(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark) {
+    return ds_wireframe_scene(target, area, world, facing, step, dark, NULL);
 }

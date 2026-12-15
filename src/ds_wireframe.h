@@ -4,6 +4,15 @@
 #include <windows.h>
 #include "ds_world.h"
 
+/* Screen anchors for visible features. A zeroed point is absent. */
+typedef struct {
+    POINT exits[DS_WORLD_MAX_EXITS];
+    POINT inspect, lock;
+} DsViewAnchors;
+
+bool ds_wireframe_scene(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark,
+                        DsViewAnchors *anchors);
+
 /* Paint the current view with no mutation of world or simulation RNG. */
 bool ds_wireframe_draw(HDC target, RECT area, const DsWorld *world, unsigned facing, int step, bool dark);
 

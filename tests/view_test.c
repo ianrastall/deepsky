@@ -7,6 +7,7 @@
 #include <string.h>
 
 static DsWinState st;
+static int zoom = 100;
 
 static uint64_t render(const char *path, int width, int height, unsigned face, int step, bool dark) {
     BITMAPINFO info = {0};
@@ -27,8 +28,18 @@ static uint64_t render(const char *path, int width, int height, unsigned face, i
     } else {
         st.gfx.dc = dc;
         st.gfx.dark_mode = dark;
-        gfx_rebuild_fonts(&st.gfx, 96, 100);
+        gfx_rebuild_fonts(&st.gfx, 96, zoom);
         paint_hud(&st.app, &st.gfx, width, height);
+        if (dark && st.app.right_page == DS_RPAGE_CHAR && st.app.rail_sec[DS_RPAGE_CHAR] == 1) {
+            /* Sample the right margin of the skill list, beyond its text. */
+            bool base = false, stripe = false;
+            for (int y = height / 2; y < height - 180; ++y) {
+                COLORREF value = GetPixel(dc, width - 25, y);
+                if (value == st.gfx.th->bg) base = true;
+                if (value == st.gfx.th->row_alt) stripe = true;
+            }
+            assert(base && stripe);
+        }
         gfx_free_fonts(&st.gfx);
     }
     GdiFlush();
@@ -63,16 +74,53 @@ static void click_target(uint8_t kind, unsigned param) {
     assert(0 && "Expected HUD target missing");
 }
 
+static void check_choices(const char *path, int width, int height, int percent) {
+    zoom = percent;
+    render(path, width, height, 4, 0, percent > 100);
+    zoom = 100;
+    unsigned actions = 0, routes = 0, fuel = 0;
+    for (uint32_t i = 0; i < st.app.hit_count; ++i) {
+        const DsHitRect *h = &st.app.hits[i];
+        if (h->bottom < height - MulDiv(100, percent, 100)) continue;
+        if (h->kind == DS_HIT_ACTION)
+            actions |= 1u << h->param0;
+        else if (h->kind == DS_HIT_EXIT)
+            routes |= 1u << h->param0;
+        else if (h->kind == DS_HIT_REFUEL)
+            ++fuel;
+        else
+            continue;
+        assert(h->top > 0 && h->bottom <= height && h->left >= 0 && h->right <= width);
+        assert(h->bottom - h->top >= MulDiv(45, percent, 100));
+        assert(hit_at(&st.app, (h->left + h->right) / 2, (h->top + h->bottom) / 2) == h);
+    }
+    assert(actions == 15 && routes == (1u << st.app.world.exit_count) - 1 && fuel == 1);
+}
+
 static void test_hud(bool save) {
     DsHudApp *app = &st.app;
     DsWorld *w = &app->world;
     app->left_tab = DS_LTAB_VIEW;
     app->zoom_tier = 6;
     app->right_page = DS_RPAGE_MAP;
-    snprintf(app->banner_note, sizeof(app->banner_note), "Mounted %s (%u sites, %u verified locks). %s",
-             w->planet.filename, w->planet.site_count, w->planet.lock_count,
-             w->has_delta_file ? "Resumed journey.delta." : "Fresh journey.");
-    render(save ? "hud.bmp" : NULL, 1360, 822, 4, 0, false);
+    welcome(app);
+    check_choices(save ? "compact.bmp" : NULL, 1120, 614, 100);
+    check_choices(save ? "zoom.bmp" : NULL, 1360, 822, 160);
+    check_choices(save ? "laptop.bmp" : NULL, 1536, 850, 125);
+    app->right_page = DS_RPAGE_CHAR;
+    app->rail_sec[DS_RPAGE_CHAR] = 1;
+    app->left_tab = DS_LTAB_WAYS;
+    render(save ? "tables.bmp" : NULL, 1360, 822, 4, 0, true);
+    uint64_t start = render(NULL, 1120, 614, 4, 0, true);
+    assert(app->scroll_max > 0);
+    scroll_rows(app, 100);
+    assert(app->scroll == app->scroll_max);
+    assert(start != render(NULL, 1120, 614, 4, 0, true));
+    scroll_rows(app, -100);
+    assert(start == render(NULL, 1120, 614, 4, 0, true));
+    app->left_tab = DS_LTAB_VIEW;
+    app->right_page = DS_RPAGE_MAP;
+    check_choices(save ? "hud.bmp" : NULL, 1360, 822, 100);
     click_target(DS_HIT_EXPAND, 0);
     assert(app->expanded);
     render(save ? "expand.bmp" : NULL, 1440, 860, 4, 0, true);
@@ -81,9 +129,20 @@ static void test_hud(bool save) {
     render(NULL, 1360, 822, 4, 0, false);
     click_target(DS_HIT_BEARING, 1);
     assert(app->facing == 1);
-    render(NULL, 1360, 822, 4, 0, false);
+    uint64_t east = render(NULL, 1360, 822, 4, 0, false);
+    app->hover_kind = DS_HIT_EXIT;
+    app->hover_param = 0;
+    assert(east != render(save ? "hover.bmp" : NULL, 1360, 822, 4, 0, false));
     click_target(DS_HIT_EXIT, 0);
     assert(w->vm.party_coord.space_id == 1);
+    app->facing = 0;
+    uint64_t before = render(NULL, 1360, 822, 4, 0, false);
+    click_target(DS_HIT_ACTION, 0);
+    assert(w->vm.mech_state_count && render(NULL, 1360, 822, 4, 0, false) != before);
+    click_target(DS_HIT_ACTION, 2);
+    assert(app->lock_ui.active);
+    render(save ? "lock.bmp" : NULL, 1360, 822, 4, 0, false);
+    reset_lock_ui(app);
     assert(ds_world_enter(w, 0, 0, 0, 0));
     app->facing = 0;
     app->zoom_tier = 0;
@@ -107,6 +166,19 @@ int main(int argc, char **argv) {
     assert(hub != render(save ? "east.bmp" : NULL, 1080, 566, 1, 0, false));
     assert(hub != render(NULL, 1080, 566, 0, -2, false));
     assert(hub != render(NULL, 1080, 566, 0, 0, true));
+    {
+        for (unsigned room = 1; room < 10; ++room) {
+            assert(ds_world_enter(w, 0, 0, 0, (uint16_t)room));
+            uint64_t directions[4];
+            for (unsigned bearing = 0; bearing < 4; ++bearing) {
+                char path[48];
+                snprintf(path, sizeof(path), "room%u-%u.bmp", room, bearing);
+                directions[bearing] = render(save ? path : NULL, 720, 380, bearing, 0, room % 2 == 0);
+                for (unsigned prev = 0; prev < bearing; ++prev) assert(directions[bearing] != directions[prev]);
+            }
+            assert(directions[0] == render(NULL, 720, 380, 0, 0, room % 2 == 0));
+        }
+    }
     assert(ds_world_enter(w, 0, 0, 0, 1));
     uint64_t valve = render(save ? "valve.bmp" : NULL, 720, 320, 0, 0, false);
     char msg[160];
@@ -124,7 +196,11 @@ int main(int argc, char **argv) {
     assert(rng == w->vm.rng_state);
     assert(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) == objects);
     assert(ds_world_enter(w, 0, 0, 0, 0));
+    /* Warm up the Win32 text renderer before measuring repeated HUD paints. */
+    render(NULL, 1360, 822, 4, 0, false);
+    objects = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     test_hud(save);
+    assert(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) == objects);
     ds_world_close(w);
     puts("Offscreen wireframe tests passed.");
     return 0;

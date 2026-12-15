@@ -70,6 +70,8 @@ typedef struct {
     int8_t     pos_x, pos_y;
     uint8_t    facing;
     bool       expanded;
+    uint8_t    hover_kind, hover_param;
+    int        scroll, scroll_max;
     DsLockUi   lock_ui;
     char       banner_note[192];
 
