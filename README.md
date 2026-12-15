@@ -1,6 +1,6 @@
 # DeepSky v3
 
-The root build script compiles the C17 sources in `src/` for Windows x64. The separate `deepsky/src/` tree differs from these sources and is outside this build.
+The root build script compiles the C17 sources in `src/` for Windows x64. The local Git tag `before-consolidation` preserves both original source trees. Generated worlds, journeys, and native build products stay outside version control.
 
 ## Build and play
 
