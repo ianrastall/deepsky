@@ -8,9 +8,11 @@
 #include <windows.h>
 
 #include "ds_hud_win32.h"
+#include "ds_party.h"
 #include "ds_resources.h"
 #include "ds_wireframe.h"
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -193,18 +195,22 @@ static void add_hit(DsHudApp *app, int l, int t, int r, int b, uint8_t kind, uin
  * Live Actions Bound to DsWorld
  * ========================================================================= */
 
-static void reset_lock_ui(DsHudApp *app) {
-    memset(&app->lock_ui, 0, sizeof(app->lock_ui));
-    for (int i = 0; i < 4; ++i) app->lock_ui.blank_vals[i] = -1;
-}
-
 enum { WALK_TIMER = 1, APPROACH_MS = 680 };
 
+static void follow_party(DsHudApp *app) {
+    app->browsing = false;
+    app->pos_x = app->pos_y = 0;
+    app->hit_count = 0;
+    if (app->world.vm.actor_count > DS_PARTY_SIZE) {
+        app->expanded = false;
+        app->right_page = DS_RPAGE_MAP;
+        app->zoom_tier = 6;
+    }
+}
+
 static void arrive(DsHudApp *app, uint32_t idx) {
-    if (ds_world_travel_exit(&app->world, idx, app->banner_note, sizeof(app->banner_note))) {
-        reset_lock_ui(app);
-        app->pos_x = app->pos_y = 0;
-        app->hit_count = 0;
+    if (ds_party_journey(&app->world, DS_ROUTE, idx, app->banner_note, sizeof(app->banner_note))) {
+        follow_party(app);
     }
 }
 
@@ -224,6 +230,15 @@ static void advance_walk(DsHudApp *app, uint64_t now) {
 static void travel(DsHudApp *app, uint32_t idx) {
     if (app->walk.active || idx >= app->world.exit_count) return;
     const DsExitView *e = &app->world.exits[idx];
+    if (e->to_body_id != DS_NONE_U16 && e->state != 1 && e->state != 2 &&
+        app->world.vm.vessel.fuel >= e->fuel_cost) {
+        app->pending = DS_HIT_EXIT;
+        app->pending_id = (uint8_t)idx;
+        snprintf(app->prompt, sizeof(app->prompt), "Fly to %s?  %u fuel · %u ticks",
+                 ds_bin_str(&app->world.sys.bin, app->world.sys.bodies[e->to_body_id].name, NULL),
+                 e->fuel_cost, e->travel_ticks);
+        return;
+    }
     int target = ds_door_bearing(&app->world, idx);
     if (target < 0 || e->state == 1 || e->state == 2) {
         arrive(app, idx);
@@ -253,23 +268,51 @@ static bool draw_walk(HDC dc, RECT area, const DsHudApp *app, bool dark) {
 }
 
 static void travel_to_port(DsHudApp *app) {
-    if (app->lock_ui.active || app->world.planet.body_id != 0 || ds_world_at_port(&app->world)) return;
+    if (app->world.planet.body_id != 0 || ds_world_at_port(&app->world)) return;
     if (app->right_page != DS_RPAGE_HULL || app->expanded) {
         app->expanded = false;
         app->right_page = DS_RPAGE_HULL;
         return;
     }
-    if (ds_world_travel_to_port(&app->world, app->banner_note, sizeof(app->banner_note))) {
-        app->pos_x = app->pos_y = 0;
+    if (ds_party_journey(&app->world, DS_TO_PORT, 0, app->banner_note, sizeof(app->banner_note))) {
+        follow_party(app);
         app->left_tab = DS_LTAB_VIEW;
-        app->hit_count = 0;
     }
 }
 
 static void refuel(DsHudApp *app) {
+    DsVmState *vm = &app->world.vm;
+    int amount = vm->vessel.fuel_max - vm->vessel.fuel;
+    if (amount > 20) amount = 20;
+    if (amount > vm->currency[0]) amount = vm->currency[0];
+    if (amount > 0 && ds_world_at_port(&app->world)) {
+        app->pending = DS_HIT_REFUEL;
+        snprintf(app->prompt, sizeof(app->prompt), "Buy %d fuel?  %d coin · 1 tick", amount, amount);
+        return;
+    }
     app->expanded = false;
     app->right_page = DS_RPAGE_HULL;
-    ds_world_refuel(&app->world, app->banner_note, sizeof(app->banner_note));
+    ds_party_journey(&app->world, DS_REFUEL, 0, app->banner_note, sizeof(app->banner_note));
+}
+
+static void request_drop(DsHudApp *app) {
+    app->pending = DS_HIT_RANDOM_BTN;
+    snprintf(app->prompt, sizeof(app->prompt), "Leave this location for a random site on %s?", app->world.lex_seg[1]);
+}
+
+static void answer_prompt(DsHudApp *app, bool accept) {
+    uint8_t pending = app->pending;
+    app->pending = DS_HIT_NONE;
+    app->hit_count = 0;
+    if (!accept) return;
+    if (pending == DS_HIT_EXIT) arrive(app,app->pending_id);
+    else if (pending == DS_HIT_RANDOM_BTN) {
+        if (ds_world_random_drop(&app->world,app->banner_note,sizeof(app->banner_note))) follow_party(app);
+    } else if (pending == DS_HIT_REFUEL) {
+        app->expanded = false;
+        app->right_page = DS_RPAGE_HULL;
+        ds_party_journey(&app->world, DS_REFUEL, 0, app->banner_note, sizeof(app->banner_note));
+    }
 }
 
 static void exit_label(const DsExitView *ev, char *buf, size_t cap) {
@@ -282,45 +325,15 @@ static void exit_label(const DsExitView *ev, char *buf, size_t cap) {
 
 static void run_space_action(DsHudApp *app, uint8_t idx) {
     DsWorld *w = &app->world;
-    if (idx == 0u) {
-        if (w->cur_mech) ds_world_operate_mech(w, app->focused_hero, app->banner_note, sizeof(app->banner_note));
-        else             ds_world_inspect_space(w, app->focused_hero, app->banner_note, sizeof(app->banner_note));
-    } else if (idx == 1u) {
-        ds_world_inspect_space(w, app->focused_hero, app->banner_note, sizeof(app->banner_note));
-    } else if (idx == 2u) {
-        app->expanded = false;
-        if (w->cur_lock) {
-            bool was = app->lock_ui.active;
-            reset_lock_ui(app);
-            app->lock_ui.active = !was;
-            snprintf(app->banner_note, sizeof(app->banner_note),
-                     "Lock opened for %s. Pick candidate or press Enter to submit.", w->lex_seg[5]);
-        } else {
-            DsExecCtx ctx; memset(&ctx, 0, sizeof(ctx));
-            ctx.actor_idx = app->focused_hero; ctx.target_idx = 5u;
-            const DsTechniqueDef *td = &w->core.techs[22];
-            ctx.active_channel = td->channel;
-            ds_vm_exec(&w->vm, &ctx, &w->core.ops[td->op_offset], td->op_count);
-            app->left_tab = DS_LTAB_EXHIBIT;
-            snprintf(app->banner_note, sizeof(app->banner_note),
-                     "Arc Discharge (%s) -> Sentry1 %d/22 HP, Sentry2 %d/22 HP.",
-                     (ctx.outcome & DS_OUT_ANY_PASS) ? "HIT" : "MISS",
-                     w->vm.actors[5].base.hp, w->vm.actors[6].base.hp);
-        }
-    } else if (idx == 3u) {
-        DsExecCtx ctx; memset(&ctx, 0, sizeof(ctx));
-        ctx.actor_idx = app->focused_hero;
-        DsEffectOp rest = { DS_OP_APPLY_REST, DS_TGT_ALL_ALLIES, 0, 0, 1, 1, 0 };
-        if (!ds_vm_exec(&w->vm, &ctx, &rest, 1u) || ctx.outcome != DS_OUT_SUCCESS) {
-            snprintf(app->banner_note, sizeof(app->banner_note), "Short rest requires 1 supply.");
-            return;
-        }
-        snprintf(app->banner_note, sizeof(app->banner_note),
-                 "Short rest taken. Focus restored, Supply %d/%d.",
-                 w->vm.vessel.supply, w->vm.vessel.supply_max);
-    } else if (idx >= 4u && (uint32_t)(idx - 4u) < w->exit_count) {
-        travel(app, idx - 4u);
+    if (idx >= DS_GOAL_COUNT) {
+        travel(app, idx - DS_GOAL_COUNT);
+        return;
     }
+    bool fight = ds_party_threat(w);
+    ds_party_act(w, idx, app->banner_note, sizeof(app->banner_note));
+    if (idx == DS_CHALLENGE) app->left_tab = fight ? DS_LTAB_EXHIBIT : DS_LTAB_SCENE;
+    if (idx == DS_INVESTIGATE) app->left_tab = w->cur_lock ? DS_LTAB_SCENE : DS_LTAB_WAYS;
+    app->hit_count = 0;
 }
 
 /* =========================================================================
@@ -328,7 +341,6 @@ static void run_space_action(DsHudApp *app, uint8_t idx) {
  * ========================================================================= */
 
 static void toggle_view(DsHudApp *app) {
-    if (app->lock_ui.active) return;
     app->left_tab = DS_LTAB_VIEW;
     app->expanded = !app->expanded;
     app->hit_count = 0;
@@ -375,7 +387,7 @@ static void draw_view(DsHudApp *app, const DsGfx *g, int l, int t, int r, int b)
     int bar = sc(g, 26);
     RECT area = {l, t, r, b - bar};
     DsViewAnchors anchors;
-    bool marked = !app->expanded && !app->lock_ui.active && area.bottom - t >= sc(g, 104);
+    bool marked = !app->expanded && area.bottom - t >= sc(g, 104);
     if (app->walk.active) {
         app->walk.viewport = (DsHitRect){l, t, r, area.bottom};
         draw_walk(g->dc, area, app, g->dark_mode);
@@ -384,7 +396,7 @@ static void draw_view(DsHudApp *app, const DsGfx *g, int l, int t, int r, int b)
         draw_rect(g->dc, l, t, r, area.bottom, th->bg_alt);
     } else if (marked) {
         scene_marker(app, g, area, anchors.inspect, DS_HIT_ACTION, 0);
-        scene_marker(app, g, area, anchors.lock, DS_HIT_ACTION, 2);
+        if (!ds_party_threat(&app->world)) scene_marker(app, g, area, anchors.lock, DS_HIT_ACTION, 2);
         for (uint8_t i = 0; i < app->world.exit_count; ++i)
             scene_marker(app, g, area, anchors.exits[i], DS_HIT_EXIT, i);
     }
@@ -402,7 +414,7 @@ static void draw_view(DsHudApp *app, const DsGfx *g, int l, int t, int r, int b)
         snprintf(line, sizeof(line), "%s   ← → Turn   ↑ ↓ Step", g_way_names[app->facing & 3u]);
     draw_text_u8(g->dc, g->f_caps, th->ink, l + sc(g, 8), area.bottom, left - sc(g, 8), b,
                  DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS, line);
-    if (!app->lock_ui.active) add_hit(app, l, t, r, b, DS_HIT_EXPAND, 0, 0);
+    add_hit(app, l, t, r, b, DS_HIT_EXPAND, 0, 0);
 }
 
 static void draw_expanded(DsHudApp *app, const DsGfx *g, int width, int height) {
@@ -437,6 +449,8 @@ static void draw_expanded(DsHudApp *app, const DsGfx *g, int width, int height) 
         if (i<6) snprintf(key,sizeof(key),"[%s]  ",exit_key(i));
         if (e->to_body_id!=DS_NONE_U16)
             snprintf(line,sizeof(line),"%s%u fuel  ·  %u ticks",key,e->fuel_cost,e->travel_ticks);
+        else if (ds_encounter_chance(w,i))
+            snprintf(line,sizeof(line),"%s%s  ·  %u%% risk",key,g_way_names[e->way%7],ds_encounter_chance(w,i));
         else
             snprintf(line,sizeof(line),"%s%s  ·  %u sq%s",key,g_way_names[e->way%7],e->squares,ahead ? "  ·  Ahead" : "");
         int mid=(top+bot)/2;
@@ -474,6 +488,8 @@ static void draw_bearings(DsHudApp *app, const DsGfx *g, int left, int top, int 
         add_hit(app,x,y,x+width,y+height+bar,DS_HIT_BEARING,f,0);
     }
 }
+
+#include "ds_survey.inc"
 
 static void draw_live_map(DsHudApp *app, const DsGfx *g, int cx, int cy, int rr, int bot) {
     DsWorld *w = &app->world;
@@ -540,77 +556,7 @@ static void draw_live_map(DsHudApp *app, const DsGfx *g, int cx, int cy, int rr,
             y += step;
         }
     } else if (w->cur_level) {
-        uint32_t n = w->cur_level->space_count;
-        if (n > 20u) n = 20u;
-        bool short_map = mh < sc(g, 325);
-        int mpad = sc(g, short_map ? 6 : 12);
-        int gap  = sc(g, short_map ? 6 : 9);
-        int cell_w = (mw - mpad * 2 + gap) / 5;
-        int rows = ((int)n + 4)/5;
-        int cell_h = sc(g, 64);
-        if (rows && rows*(cell_h+gap) > mh-2*mpad+gap)
-            cell_h = (mh-2*mpad+gap)/rows-gap;
-        bool ids_only = cell_h < sc(g, 58) || cell_w-gap < sc(g, 85);
-        if (ids_only && cell_h > sc(g, 38)) cell_h = sc(g,38);
-        POINT node[20];
-        int y_end = top + mpad;
-        for (uint32_t i = 0u; i < n; ++i) {
-            int row = i/5, col = i%5;
-            if (row%2) col = 4-col;
-            int gy = top + mpad + row * (cell_h + gap);
-            if (gy + cell_h > bot - mpad || cell_h < sc(g,18)) { n = i; break; }
-            node[i] = (POINT){ cx + mpad + col*cell_w, gy };
-            y_end = gy + cell_h;
-        }
-        /* Draw links before nodes. Row breaks in the schematic are turns. */
-        const DsSiteIndex *range = &w->planet.index[w->cur_site->site_id];
-        for (uint32_t k=range->links; k<range->mechs; ++k) {
-            const DsLinkRec *lk=&w->planet.links[w->planet.refs[k]];
-            if (lk->from_site != w->cur_site->site_id || lk->to_site != lk->from_site ||
-                lk->from_level != w->cur_level->level_id || lk->to_level != lk->from_level ||
-                lk->to_body_id != DS_NONE_U16 || lk->from_space >= n || lk->to_space >= n) continue;
-            POINT a=node[lk->from_space], b=node[lk->to_space];
-            int dx=(cell_w-gap)/2, dy=cell_h/2;
-            draw_line(dc,a.x+dx,a.y+dy,b.x+dx,b.y+dy,th->muted,1);
-        }
-        for (uint32_t i = 0u; i < n; ++i) {
-            const DsSpaceRec *sp = &w->planet.spaces[w->cur_level->first_space + i];
-            int gx = node[i].x, gy = node[i].y;
-            bool here = (w->cur_space && w->cur_space->space_id == sp->space_id);
-            bool is_lk = (w->cur_lock && w->cur_lock->space_id == sp->space_id && w->cur_lock->level_id == sp->level_id);
-            bool adjacent = false, hot = false;
-            for (uint32_t j = 0; j < w->exit_count; ++j) {
-                const DsExitView *e=&w->exits[j];
-                if (e->to_body_id==DS_NONE_U16 && e->to_site==sp->site_id && e->to_level==sp->level_id && e->to_space==i) {
-                    adjacent = true;
-                    hot = is_hot(app, DS_HIT_EXIT, j);
-                    add_hit(app,gx,gy,gx+cell_w-gap,gy+cell_h,DS_HIT_EXIT,(uint8_t)j,0);
-                    break;
-                }
-            }
-            COLORREF fill = here ? th->tab_act : is_lk ? th->callout :
-                            (g->dark_mode && ((i/5)%2)) ? th->row_alt : th->bg;
-            draw_rect(dc, gx, gy, gx + cell_w - gap, gy + cell_h, hot ? th->water_fill : fill);
-            draw_frame(dc, gx, gy, gx + cell_w - gap, gy + cell_h, here ? th->accent : adjacent ? th->ok : th->border, here ? 2 : 1);
-            char lbl[32];
-            if (sp->space_id == 0u) snprintf(lbl, sizeof(lbl), "S0 HUB");
-            else if (is_lk)         snprintf(lbl, sizeof(lbl), "S%u LOCK", (unsigned)sp->space_id);
-            else                    snprintf(lbl, sizeof(lbl), "S%u", (unsigned)sp->space_id);
-            draw_text_u8(dc, g->f_caps, here ? th->accent : adjacent ? th->ok : th->ink,
-                         gx + 2, gy + 2, gx + cell_w - gap - 2, gy + (ids_only ? cell_h-2 : sc(g,23)),
-                         DT_CENTER | DT_VCENTER | DT_SINGLELINE, lbl);
-            if (ids_only) continue;
-            char name[64];
-            ds_world_space_label(w,sp,name,sizeof(name));
-            int line_top = measure_text_w(dc,g->f_caps,name) <= cell_w-gap-6 ? 30 : 22;
-            draw_text_u8(dc,g->f_caps,th->muted,gx+3,gy+sc(g,line_top),gx+cell_w-gap-3,gy+cell_h-1,
-                         DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS,name);
-        }
-        if (!short_map && y_end+sc(g,34)<bot) {
-            draw_text_u8(dc,g->f_caps,th->ok,cx+mpad,y_end+sc(g,5),rr-mpad,y_end+sc(g,34),
-                         DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,"GREEN OUTLINE   /   CLICK TO TRAVEL");
-        }
-        draw_bearings(app,g,cx+mpad,y_end+sc(g,short_map ? 6 : 36),rr-mpad,bot-mpad);
+        draw_survey(app, g, cx, top, rr, bot);
     } else {
         draw_bearings(app,g,cx+sc(g,18),top+sc(g,18),rr-sc(g,18),bot-sc(g,18));
     }
@@ -651,7 +597,7 @@ static void draw_masthead(const DsGfx *g, const DsWorld *w, int width, int t, in
     end = x + measure_text_w(dc, g->f_h2, place) + sc(g, 8);
     draw_text_u8(dc, g->f_h2, cream, x, t, end, b, fmt, place);
     const char *keys[] = {
-        "Digits  Choose     Tab  Select     Enter  Confirm     F1–F5  Party     Ctrl+S  Save     F9  Theme     F11  Fullscreen",
+        "Digits  Choose     Tab  Select     Enter  Confirm     F1–F5  Sheets     Ctrl+S  Save     F9  Theme     F11  Fullscreen",
         "Digits  Choose     Tab  Select     Enter  Confirm     F9  Theme     Ctrl +/−  Zoom", "Tab  Select     Enter  Confirm"};
     for (int i = 0; i < 3; ++i) {
         if (width - pad - end < measure_text_w(dc, g->f_caps, keys[i])) continue;
@@ -664,13 +610,12 @@ static void welcome(DsHudApp *app) {
     const DsWorld *w = &app->world;
     if (!w->has_delta_file && !ds_world_at_port(w)) {
         snprintf(app->banner_note, sizeof(app->banner_note),
-                 "You arrive at %s, site %u. Explore here or press H for the spaceport.",
+                 "The party arrives at %s, site %u. Choose a goal or route. H shows the spaceport.",
                  w->lex_seg[5], w->cur_site->site_id);
         return;
     }
-    snprintf(app->banner_note, sizeof(app->banner_note), "%s %s. Turn with ← → or %s.",
-             w->has_delta_file ? "Back at" : "You arrive at", w->space_name,
-             w->cur_level ? "click a scene number" : "choose a route below");
+    snprintf(app->banner_note, sizeof(app->banner_note), "The party %s %s. Choose a goal or route. F1–F5 show character sheets.",
+             w->has_delta_file ? "resumes at" : "arrives at", w->space_name);
 }
 
 /* Use the same colors and shortcut numbers in the scene and the tray. */
@@ -710,21 +655,11 @@ static void draw_choices(DsHudApp *app, const DsGfx *g, int left, int top, int r
     int gap = sc(g, 6);
     int rh = (bottom - top - gap) / 2;
     int span = (split - left - gap) / 2;
-    char supply[48], mech[48];
-    bool narrow = span < sc(g, 200);
-    snprintf(supply, sizeof(supply), narrow ? "1 of %d supply" : "Use 1 supply  ·  %d left", w->vm.vessel.supply);
-    snprintf(mech, sizeof(mech), "Mechanism %u", w->cur_mech ? w->cur_mech->mech_id : 0);
-    const char *titles[] = {w->cur_mech ? (narrow ? "Operate" : "Cycle mechanism") : "Inspect room", "Survey clues",
-                            w->cur_lock ? "Site lock" : "Arc discharge", "Short rest"};
-    const char *notes[] = {w->cur_mech ? mech : w->space_name, narrow ? "Record terms" : "Record terms in ledger",
-                           w->cur_lock ? (ds_world_lock_is_solved(w, w->cur_lock->lock_id) ? "Solved"
-                                          : narrow                                         ? "Unsolved"
-                                                                                           : "Solve the mystery")
-                                       : "Target the sentries",
-                           supply};
-    for (uint8_t i = 0; i < 4; ++i) {
+    for (uint8_t i = 0; i < DS_GOAL_COUNT; ++i) {
         int x = left + (i % 2) * (span + gap), y = top + (i / 2) * (rh + gap);
-        choice(app, g, x, y, x + span, y + rh, DS_HIT_ACTION, i, titles[i], notes[i]);
+        char note[96];
+        const char *title = ds_party_preview(w, i, note, sizeof(note));
+        choice(app, g, x, y, x + span, y + rh, DS_HIT_ACTION, i, title, note);
     }
 
     int n = (int)w->exit_count + (ds_world_at_port(w) ? 1 : 0);
@@ -742,7 +677,7 @@ static void draw_choices(DsHudApp *app, const DsGfx *g, int left, int top, int r
             continue;
         }
         const DsExitView *e = &w->exits[i];
-        char desc[80];
+        char desc[80], short_title[48];
         bool launch = e->to_body_id != DS_NONE_U16;
         const char *name = e->dest_label;
         if (launch) {
@@ -751,10 +686,26 @@ static void draw_choices(DsHudApp *app, const DsGfx *g, int left, int top, int r
             if (measure_text_w(g->dc, g->f_caps, desc) > end - x - sc(g, 54))
                 snprintf(desc, sizeof(desc), "%u fuel · %u ticks", e->fuel_cost, e->travel_ticks);
         } else {
-            snprintf(desc, sizeof(desc), "%s  ·  %u sq%s", g_way_names[e->way % 7], e->squares,
+            unsigned risk = ds_encounter_chance(w, (unsigned)i);
+            if (risk)
+                snprintf(desc, sizeof(desc), "%s · %u sq · %u%% risk", g_way_names[e->way % 7], e->squares, risk);
+            else snprintf(desc, sizeof(desc), "%s  ·  %u sq%s", g_way_names[e->way % 7], e->squares,
                      e->state == 1 || e->state == 2 ? "  ·  Locked"
                      : e->way == app->facing        ? "  ·  Ahead"
                                                     : "");
+            int space = end - x - sc(g, end - x < sc(g,196) ? 38 : 54);
+            if (risk && (w->cur_space->space_kind == DS_SPACE_HUB ||
+                         measure_text_w(g->dc, g->f_caps, desc) > space)) {
+                snprintf(short_title, sizeof(short_title), "%s %s S%u", g_way_names[e->way % 7],
+                         e->one_way ? "→" : "", e->to_space);
+                if (measure_text_w(g->dc,g->f_caps,short_title)>space)
+                    snprintf(short_title,sizeof(short_title),"%.1s%s S%u",g_way_names[e->way % 7],
+                             e->one_way ? "→" : "", e->to_space);
+                name = short_title;
+                snprintf(desc,sizeof(desc),"%u sq · %u%% risk",e->squares,risk);
+                if (measure_text_w(g->dc,g->f_caps,desc)>space) snprintf(desc,sizeof(desc),"%u%% risk",risk);
+                if (measure_text_w(g->dc,g->f_caps,desc)>space) snprintf(desc,sizeof(desc),"%u%%",risk);
+            }
         }
         choice(app, g, x, y, end, y + rh, DS_HIT_EXIT, (uint8_t)i, name, desc);
     }
@@ -774,6 +725,25 @@ static void scroll_rows(DsHudApp *app, int delta) {
     if (app->scroll > app->scroll_max) app->scroll = app->scroll_max;
 }
 
+static void draw_prompt(DsHudApp *app, const DsGfx *g, int W, int H) {
+    if (!app->pending) return;
+    app->hit_count = 0;
+    int pad = sc(g,12), mid = W / 2, top = H / 2 - sc(g,62), bottom = top + sc(g,124);
+    int left = mid - sc(g,300);
+    if (left < pad) left = pad;
+    int right = W - left, y = top + sc(g,62);
+    draw_rect(g->dc,left,top,right,bottom,g->th->bg_alt);
+    draw_frame(g->dc,left,top,right,bottom,g->th->accent,3);
+    draw_text_u8(g->dc,g->f_body_bold,g->th->ink,left+pad,top+pad,right-pad,y,DT_CENTER | DT_WORDBREAK,app->prompt);
+    for (int i=0; i<2; ++i) {
+        int a = i ? mid+pad/2 : left+pad, b = i ? right-pad : mid-pad/2;
+        draw_rect(g->dc,a,y,b,bottom-pad,i ? g->th->accent : g->th->ribbon);
+        draw_text_u8(g->dc,g->f_body_bold,i ? g->th->bg : g->th->ink,a,y,b,bottom-pad,
+                     DT_CENTER|DT_VCENTER|DT_SINGLELINE,i ? "Confirm  [Enter]" : "Cancel  [Esc]");
+        add_hit(app,a,y,b,bottom-pad,i ? DS_HIT_CONFIRM : DS_HIT_CANCEL,0,0);
+    }
+}
+
 static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
     app->hit_count = 0u;
     app->scroll_max = 0;
@@ -787,6 +757,7 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
     draw_rect(dc, 0, 0, W, H, th->bg);
     if (app->expanded) {
         draw_expanded(app, g, W, H);
+        draw_prompt(app,g,W,H);
         return;
     }
     draw_frame(dc, frame_m, frame_m, W - frame_m, H - frame_m, th->border, 1);
@@ -817,7 +788,7 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
         int cr = cl + card_w;
         int ct = strip_top + strip_pad;
         int cb = ct + card_h;
-        bool foc = (i == app->focused_hero);
+        bool foc = app->right_page == DS_RPAGE_CHAR && i == app->viewed_hero;
         draw_rect(dc, cl, ct, cr, cb, foc ? th->bg : th->ribbon);
         draw_frame(dc, cl, ct, cr, cb, foc ? th->accent : th->border, foc ? 2 : 1);
         if (foc) draw_rect(dc, cl, ct, cl + sc(g, 4), cb, th->accent);
@@ -850,7 +821,7 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
     /* Main Split Body & Footer Geometry */
     int body_top = strip_bot + sc(g, compact ? 3 : 6);
     int footer_h = sc(g, compact ? 34 : 42);
-    int choice_h = app->lock_ui.active ? 0 : sc(g, compact ? 116 : H > sc(g,900) ? 156 : 136);
+    int choice_h = sc(g, compact ? 116 : H > sc(g,900) ? 156 : 136);
     int footer_y = H - frame_m - choice_h - footer_h;
     draw_line(dc, split_x, body_top, split_x, footer_y - sc(g, 4), th->border, 1);
 
@@ -927,14 +898,7 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
 
     int lbody_y = tab_y + tab_h + sc(g, compact ? 4 : 8);
     int dock_y = footer_y - sc(g, 6);
-    if (app->lock_ui.active) {
-        dock_y -= sc(g, 220);
-        if (dock_y < lbody_y) dock_y = lbody_y;
-    }
-
-    if (dock_y-lbody_y < sc(g,100) && app->lock_ui.active) {
-        /* Keep the lock controls clear of the scene at large text sizes. */
-    } else if (app->left_tab == DS_LTAB_SCENE) {
+    if (app->left_tab == DS_LTAB_SCENE) {
         int y = lbody_y;
         char sdesc[320];
         snprintf(sdesc, sizeof(sdesc),
@@ -959,7 +923,8 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
         if (w->cur_lock && !w->clue_prose[0] && y + sc(g, 26) < dock_y) {
             draw_text_u8(dc, g->f_caps, th->accent, lx, y, lr, y + sc(g, 22),
                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                         "SITE MYSTERY ACTIVE — EXPLORE SPACES S1..S4 FOR CLUES, LOCK AT FINAL ROOM");
+                         ds_world_lock_is_solved(w, w->cur_lock->lock_id) ? "MYSTERY SOLVED" :
+                         "The party gathers evidence in S1–S4. Choose Solve mystery to review the case.");
             y += sc(g, 26);
         }
         if (y + sc(g, 40) < dock_y) {
@@ -973,7 +938,11 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE, "ACTIVE SPACE & ENCOUNTER READOUT");
         int y = lbody_y + sc(g, 26);
         int rh = sc(g, 26);
-        for (uint8_t f = 5u; f < 7u; ++f) {
+        if (w->vm.actor_count == DS_PARTY_SIZE) {
+            draw_text_u8(dc, g->f_body, th->muted,lx,y,lr,y+rh,DT_SINGLELINE,"No creatures in this room.");
+            y += rh;
+        }
+        for (uint8_t f = DS_PARTY_SIZE; f < w->vm.actor_count; ++f) {
             const DsActor *e = &w->vm.actors[f];
             char row[128];
             snprintf(row, sizeof(row), "%-20s  Band:%s  HP %2d/%2d  Grd %2u  Sok %u",
@@ -1000,7 +969,9 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
             char row[192];
             char label[128];
             exit_label(ev, label, sizeof(label));
-            snprintf(row, sizeof(row), "%-46s  %s", label, ev->coord_label);
+            unsigned chance = ds_encounter_chance(w, i);
+            if (chance) snprintf(row, sizeof(row), "%s  ·  %u%% risk", label, chance);
+            else snprintf(row, sizeof(row), "%-46s  %s", label, ev->coord_label);
             bool launch = (ev->to_body_id != DS_NONE_U16);
             draw_rect(dc, lx, y, lr, y + rh, (i & 1u) ? th->row_alt : th->bg);
             draw_text_u8(dc, g->f_mono, launch ? th->accent : th->ink, lx + sc(g, 8), y, lr - sc(g, 6), y + rh,
@@ -1010,70 +981,16 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
         }
     }
 
-    /* The lock takes the left panel until submitted or dismissed. */
-    if (app->lock_ui.active && w->cur_lock) {
-        int dhdr_h = sc(g, 26);
-        const DsLockQueryRec *lk = w->cur_lock;
-        DsLockUi *lu = &app->lock_ui;
-        int y = dock_y + sc(g, 6);
-        draw_rect(dc, lx, y, lr, y + dhdr_h, th->ribbon);
-        draw_text_u8(dc, g->f_caps, th->accent, lx + sc(g, 8), y, lr - sc(g, 8), y + dhdr_h,
-                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                     "1–8  Pick     Tab  Scope     Enter  Submit     Esc  Back");
-        y += dhdr_h + sc(g, 8);
-
-        int sub_w = sc(g, 112), box_h = sc(g, 32);
-        const char *pick_lbl = (lu->blank_vals[0] > 0) ? ds_world_term_name(w, (uint32_t)lu->blank_vals[0]) : "[ choose term ]";
-        char sent[192];
-        snprintf(sent, sizeof(sent), "%s  —  %s", pick_lbl, ds_bin_str(&w->planet.bin, lk->ask_template, NULL));
-        draw_rect(dc, lx + sc(g, 4), y, lr - sub_w - sc(g, 8), y + box_h, th->callout);
-        draw_frame(dc, lx + sc(g, 4), y, lr - sub_w - sc(g, 8), y + box_h, th->accent, 1);
-        draw_text_u8(dc, g->f_body_bold, th->ink, lx + sc(g, 12), y, lr - sub_w - sc(g, 12), y + box_h,
-                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, sent);
-
-        draw_rect(dc, lr - sub_w, y, lr - sc(g, 2), y + box_h, th->accent);
-        draw_text_u8(dc, g->f_caps, th->bg, lr - sub_w, y, lr - sc(g, 2), y + box_h,
-                     DT_CENTER | DT_VCENTER | DT_SINGLELINE, "SUBMIT [ENT]");
-        add_hit(app, lr - sub_w, y, lr - sc(g, 2), y + box_h, DS_HIT_LOCK_SUBMIT, 0u, 0u);
-
-        y += box_h + sc(g, 10);
-        uint32_t cands[DS_WORLD_MAX_CANDS];
-        uint32_t cc = ds_world_collect_candidates(w, lk->blanks[0].kind, lu->all_ledger, cands, 8u);
-        draw_text_u8(dc, g->f_caps, th->muted, lx + sc(g, 4), y, lr, y + sc(g, 18),
-                     DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                     lu->all_ledger ? "CANDIDATES (PLANET LEDGER):" : "CANDIDATES (CURRENT SITE):");
-        y += sc(g, 22);
-
-        int btn_h = sc(g, 30), btn_g = sc(g, 6);
-        int pw = (lr - lx - sc(g, 8) - btn_g * 3) / 4;
-        for (uint32_t i = 0u; i < cc && i < 8u; ++i) {
-            int col = (int)(i % 4u), row = (int)(i / 4u);
-            int px = lx + sc(g, 4) + col * (pw + btn_g);
-            int y0 = y + row * (btn_h + sc(g, 6));
-            bool sel = (lu->blank_vals[0] == (int32_t)cands[i]);
-            draw_rect(dc, px, y0, px + pw, y0 + btn_h, sel ? th->tab_act : th->row_alt);
-            draw_frame(dc, px, y0, px + pw, y0 + btn_h, sel ? th->accent : th->border, 1);
-            char candidate[112];
-            snprintf(candidate, sizeof(candidate), "%u  %s", i + 1, ds_world_term_name(w, cands[i]));
-            draw_text_u8(dc, g->f_body_bold, th->ink, px + sc(g, 4), y0, px + pw - sc(g, 4), y0 + btn_h,
-                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, candidate);
-            add_hit(app, px, y0, px + pw, y0 + btn_h, DS_HIT_LOCK_PICK, 0u, (uint16_t)cands[i]);
-        }
-        int sy_msg = footer_y - sc(g, 26);
-        draw_text_u8(dc, g->f_caps, ds_world_lock_is_solved(w, lk->lock_id) ? th->ok : th->accent,
-                     lx + sc(g, 4), sy_msg, lr, sy_msg + sc(g, 20),
-                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                     lu->status_msg[0] ? lu->status_msg : "Select the matching person and press Enter.");
-    }
-
     /* =====================================================================
      * RIGHT PANE
      * ===================================================================== */
     int rx = split_x + pad, rr = W - pad;
-    const DsActor *fh = &w->vm.actors[app->focused_hero];
+    const DsActor *fh = &w->vm.actors[app->viewed_hero];
     char rhdr[96];
-    snprintf(rhdr, sizeof(rhdr), "COURSETOME  /  %s  /  %s (LVL %u)",
-             g_right_pages[app->right_page], fh->base.name, fh->base.level);
+    if (app->right_page == DS_RPAGE_CHAR)
+        snprintf(rhdr, sizeof(rhdr), "CHARACTER SHEET  /  %s (LVL %u)", fh->base.name, fh->base.level);
+    else
+        snprintf(rhdr, sizeof(rhdr), "COURSETOME  /  %s  /  PARTY OF FIVE", g_right_pages[app->right_page]);
     draw_text_u8(dc, g->f_caps, th->muted, rx, body_top, rr, body_top + bc_h,
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, rhdr);
     draw_text_u8(dc, g->f_title, th->ink, rx, title_y, rr, title_y + title_h,
@@ -1084,7 +1001,9 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
 
     if (app->right_page == DS_RPAGE_MAP) {
         char scale[144];
-        snprintf(scale, sizeof(scale), "ZOOM  ·  %s      Click the location trail to change scale", w->lex_seg[app->zoom_tier % 7u]);
+        if (app->zoom_tier >= 3 && w->cur_level)
+            snprintf(scale, sizeof(scale), "Select a floor or room to inspect. Travel using the routes below.");
+        else snprintf(scale, sizeof(scale), "ZOOM  ·  %s      Click the location trail to change scale", w->lex_seg[app->zoom_tier % 7u]);
         draw_text_u8(dc,g->f_caps,th->muted,rx,ch_y,rr,ch_y+ch_h,DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,scale);
     }
     draw_line(dc, rx, tab_y + tab_h, rr, tab_y + tab_h, th->border, 1);
@@ -1348,7 +1267,7 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
                      DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, line);
         if (port) add_hit(app, cx, y, rr, y + rh, DS_HIT_REFUEL, 0, 0);
         y += rh + sc(g, 10);
-        if (w->planet.body_id == 0 && !port && !app->lock_ui.active) {
+        if (w->planet.body_id == 0 && !port) {
             uint32_t cost = ds_world_port_ticks(w);
             char place[64];
             ds_world_site_label(w, w->sys.bodies[0].primary_hub_site, place, sizeof(place));
@@ -1434,7 +1353,7 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
                  DT_CENTER | DT_VCENTER | DT_SINGLELINE, "RANDOM DROP");
     add_hit(app, btn_r - drop_w, fy0, btn_r, fy1, DS_HIT_RANDOM_BTN, 0u, 0u);
     btn_r -= drop_w + sc(g, 12);
-    if (w->planet.body_id == 0 && !ds_world_at_port(w) && !app->lock_ui.active) {
+    if (w->planet.body_id == 0 && !ds_world_at_port(w)) {
         const char *label = "SPACEPORT  [H]";
         int width = measure_text_w(dc, g->f_caps, label) + sc(g, 18);
         draw_text_u8(dc, g->f_caps, choice_color(g, DS_HIT_PORT), btn_r-width, fy0, btn_r, fy1,
@@ -1446,10 +1365,9 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
     draw_rect(dc, pad, fy0 + sc(g,4), pad + sc(g,4), fy1 - sc(g,4), th->accent);
     draw_text_u8(dc, g->f_body_bold, th->ink, pad + sc(g,12), fy0, btn_r, fy1,
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, app->banner_note);
-    if (!app->lock_ui.active) {
-        int split = w->exit_count >= 5 ? W*41/100 : split_x - sc(g,7);
-        draw_choices(app,g,pad,fy1+sc(g,2),W-pad,H-frame_m-sc(g,8),split);
-    }
+    int split = w->exit_count >= 5 ? W*41/100 : split_x - sc(g,7);
+    draw_choices(app,g,pad,fy1+sc(g,2),W-pad,H-frame_m-sc(g,8),split);
+    draw_prompt(app,g,W,H);
 }
 
 /* =========================================================================
@@ -1496,12 +1414,24 @@ static void handle_click(DsHudApp *app, int x, int y) {
     if (app->walk.active) return;
     app->focus_kind = DS_HIT_NONE;
     const DsHitRect *h = hit_at(app,x,y);
+    if (app->pending) {
+        if (h && (h->kind == DS_HIT_CONFIRM || h->kind == DS_HIT_CANCEL))
+            answer_prompt(app,h->kind == DS_HIT_CONFIRM);
+        return;
+    }
     if (h) {
         app->hover_kind = DS_HIT_NONE;
         app->scroll = 0;
         switch (h->kind) {
-            case DS_HIT_HERO:       app->focused_hero = h->param0; break;
-            case DS_HIT_BREADCRUMB: app->zoom_tier = h->param0; app->right_page = DS_RPAGE_MAP; break;
+            case DS_HIT_HERO:       app->viewed_hero = h->param0; app->right_page = DS_RPAGE_CHAR; break;
+            case DS_HIT_BREADCRUMB: app->browsing=false; app->zoom_tier = h->param0; app->right_page = DS_RPAGE_MAP; break;
+            case DS_HIT_MAP_LEVEL:
+            case DS_HIT_MAP_ROOM:
+                app->browsing = true;
+                app->map_level = h->param1;
+                app->map_room = h->kind == DS_HIT_MAP_ROOM ? h->param0 :
+                    h->param1 == app->world.cur_space->level_id ? app->world.cur_space->space_id : UINT16_MAX;
+                break;
             case DS_HIT_LEFT_TAB:   app->left_tab = h->param0; break;
             case DS_HIT_RIGHT_PAGE: app->right_page = h->param0; break;
             case DS_HIT_RAIL_SEC:   app->rail_sec[app->right_page] = h->param0; break;
@@ -1512,10 +1442,8 @@ static void handle_click(DsHudApp *app, int x, int y) {
             case DS_HIT_PORT:       travel_to_port(app); break;
             case DS_HIT_EXPAND:     toggle_view(app); break;
             case DS_HIT_BEARING:    app->facing = h->param0; app->left_tab = DS_LTAB_VIEW; break;
-            case DS_HIT_LOCK_PICK:  app->lock_ui.blank_vals[h->param0] = (int32_t)h->param1; break;
-            case DS_HIT_LOCK_SUBMIT:ds_world_submit_lock(&app->world, app->lock_ui.blank_vals, 1u, app->lock_ui.status_msg, sizeof(app->lock_ui.status_msg)); break;
             case DS_HIT_SAVE_BTN: {
-                int rc = ds_world_save_delta(&app->world, app->focused_hero, app->pos_x, app->pos_y, app->facing);
+                int rc = ds_world_save_delta(&app->world, app->viewed_hero, app->pos_x, app->pos_y, app->facing);
                 if (rc == DS_BIN_OK) {
                     snprintf(app->banner_note, sizeof(app->banner_note),
                              "Journey saved (XXH64 0x%016llX).",
@@ -1526,8 +1454,7 @@ static void handle_click(DsHudApp *app, int x, int y) {
                 break;
             }
             case DS_HIT_RANDOM_BTN:
-                reset_lock_ui(app);
-                ds_world_random_drop(&app->world, app->banner_note, sizeof(app->banner_note));
+                request_drop(app);
                 break;
             default: break;
         }
@@ -1558,33 +1485,6 @@ static bool choice_key(DsHudApp *app, WPARAM key, bool shift, bool repeat) {
     if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) key = key - VK_NUMPAD0 + '0';
     bool digit = key >= '0' && key <= '9';
     int arrow = key == VK_LEFT || key == VK_UP ? -1 : key == VK_RIGHT || key == VK_DOWN ? 1 : 0;
-    if (app->lock_ui.active) {
-        DsLockUi *lu = &app->lock_ui;
-        const DsWorld *w = &app->world;
-        if (repeat && !arrow) return true;
-        if (key == VK_ESCAPE) lu->active = false;
-        else if (key == VK_TAB) {
-            lu->all_ledger = !lu->all_ledger;
-            lu->blank_vals[0] = -1;
-            lu->status_msg[0] = 0;
-        } else if (key == VK_RETURN)
-            ds_world_submit_lock(&app->world, lu->blank_vals, 1u, lu->status_msg, sizeof(lu->status_msg));
-        else if ((digit || arrow) && w->cur_lock) {
-            uint32_t ids[8];
-            int count = (int)ds_world_collect_candidates(w, w->cur_lock->blanks[0].kind, lu->all_ledger, ids, 8);
-            int index = (int)key - '1';
-            if (arrow && count) {
-                index = arrow > 0 ? 0 : count - 1;
-                for (int i = 0; i < count; ++i)
-                    if ((int32_t)ids[i] == lu->blank_vals[0]) index = (i + arrow + count) % count;
-            }
-            if (index >= 0 && index < count) {
-                lu->blank_vals[0] = (int32_t)ids[index];
-                lu->status_msg[0] = 0;
-            }
-        }
-        return true;
-    }
     if (key == VK_TAB || (arrow && app->focus_kind)) {
         select_choice(app, arrow ? arrow : shift ? -1 : 1);
         return true;
@@ -1719,6 +1619,13 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             DsHudApp *app = &st->app;
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             if (wp == VK_SHIFT || wp == VK_CONTROL) return 0;
+            if (app->pending) {
+                if (!(lp & (1L << 30)) && (wp == VK_RETURN || wp == VK_ESCAPE)) {
+                    answer_prompt(app,wp == VK_RETURN);
+                    InvalidateRect(hwnd,NULL,FALSE);
+                }
+                return 0;
+            }
             if (app->walk.active) {
                 if (wp != VK_ESCAPE && !(ctrl && wp == 'S')) return 0;
                 advance_walk(app, UINT64_MAX);
@@ -1758,9 +1665,16 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
-            if (wp >= VK_F1 && wp <= VK_F5) { app->focused_hero = (uint8_t)(wp - VK_F1); InvalidateRect(hwnd, NULL, FALSE); return 0; }
+            if (wp >= VK_F1 && wp <= VK_F5) {
+                app->viewed_hero = (uint8_t)(wp - VK_F1);
+                app->right_page = DS_RPAGE_CHAR;
+                app->expanded = false;
+                app->focus_kind = DS_HIT_NONE;
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
             if (ctrl && wp == 'S') {
-                int rc = ds_world_save_delta(&app->world, app->focused_hero, app->pos_x, app->pos_y, app->facing);
+                int rc = ds_world_save_delta(&app->world, app->viewed_hero, app->pos_x, app->pos_y, app->facing);
                 if (rc == DS_BIN_OK) {
                     snprintf(app->banner_note, sizeof(app->banner_note),
                              "Journey saved (XXH64 0x%016llX).",
@@ -1773,8 +1687,7 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (ctrl && wp == 'D') {
                 app->focus_kind = DS_HIT_NONE;
-                reset_lock_ui(app);
-                ds_world_random_drop(&app->world, app->banner_note, sizeof(app->banner_note));
+                if (!(lp & (1L << 30))) request_drop(app);
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
@@ -1794,7 +1707,7 @@ static LRESULT CALLBACK hud_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case 'W': app->left_tab = DS_LTAB_WAYS; break;
                 case 'R': app->right_page = DS_RPAGE_RECORD; break;
                 case 'C': app->right_page = DS_RPAGE_CHAR; break;
-                case 'M': app->right_page = DS_RPAGE_MAP; break;
+                case 'M': app->browsing = false; app->zoom_tier = 6; app->right_page = DS_RPAGE_MAP; break;
                 case 'G': app->right_page = DS_RPAGE_GAZETTEER; break;
                 case 'H': app->right_page = DS_RPAGE_HULL; break;
                 case 'P': if (!(lp & (1L << 30))) travel_to_port(app); break;
@@ -1842,7 +1755,7 @@ int ds_hud_run(const char *sys_dir, uint16_t system_id) {
     if (!st) return 1;
 
     if (!ds_world_open(&st->app.world, sys_dir, system_id,
-                       &st->app.focused_hero, &st->app.pos_x, &st->app.pos_y, &st->app.facing)) {
+                       &st->app.viewed_hero, &st->app.pos_x, &st->app.pos_y, &st->app.facing)) {
         char emsg[1280];
         snprintf(emsg, sizeof(emsg),
                  "DeepSky v3 could not open world data.\n\nDirectory: %s\nSystem: %u\nDetail: %s",
@@ -1860,7 +1773,7 @@ int ds_hud_run(const char *sys_dir, uint16_t system_id) {
 
     HINSTANCE hinst = GetModuleHandleW(NULL);
     WNDCLASSEXW wc; memset(&wc, 0, sizeof(wc)); wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = hud_wndproc;
     wc.hInstance = hinst;
     wc.hIcon = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(DS_APP_ICON), IMAGE_ICON,

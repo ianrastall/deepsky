@@ -655,7 +655,9 @@ int ds_door_bearing(const DsWorld *w, unsigned id) {
     unsigned way = w->exits[id].way;
     if (way < 4) return (int)way;
     if (way > 5) return -1;
-    /* Stairs occupy the first spare wall after the port window or machinery. */
+    /* Four-way hubs have a second arch on the south wall for stairs. */
+    if (w->cur_space->space_kind == DS_SPACE_HUB) return 2;
+    /* Elsewhere stairs occupy the first spare wall after the port window or machinery. */
     bool busy[4] = {0};
     for (unsigned i = 0; i < w->exit_count; ++i) {
         unsigned dir = w->exits[i].way;
@@ -695,6 +697,8 @@ static void hall(Plate *p, const DsWorld *w, unsigned face, DsViewAnchors *ancho
         if (!ways[(i + 4 - face) % 4]) ++free_wall;
     }
     bool port = ds_world_at_port(w);
+    if (stairs && ahead == 1 && ds_door_bearing(w, (unsigned)(stairs - w->exits)) == (int)face)
+        front[ahead++] = stairs;
     bool fixture = free_wall == 0 && !ahead;
     /* Stagger adjacent rooms, using the level seed to shift the sequence.
      * Choices must not depend on how many random strokes were clipped. */
@@ -724,8 +728,9 @@ static void hall(Plate *p, const DsWorld *w, unsigned face, DsViewAnchors *ancho
         for (unsigned i = 0; i < ahead; ++i) {
             bool shut = front[i]->state == 1 || front[i]->state == 2;
             double x = ahead == 1 ? 0 : i == 0 ? -97 : 97;
-            passage(p, x, shut, false, roof);
-            if (!shut) threshold(p, x, roof, level + front[i]->link_id);
+            bool stair = front[i] == stairs;
+            passage(p, x, shut, stair, stair ? 0 : roof);
+            if (!shut) threshold(p, x, stair ? 0 : roof, level + front[i]->link_id);
             if (anchors) anchors->exits[front[i] - w->exits] = point(p, x, 101);
         }
     } else if (fixture && (gate || w->cur_mech)) {
@@ -779,7 +784,10 @@ static void hall(Plate *p, const DsWorld *w, unsigned face, DsViewAnchors *ancho
         if (anchors && !w->cur_mech) anchors->inspect = point(p, 0, 119);
     }
     if (ahead <= 1 && !wide) {
-        if (port || corner == 1) {
+        if (port && !face && ahead) {
+            oculus(p, 171, -17, 50);
+            armillary(p, -165, 149, 1.15);
+        } else if (port || corner == 1) {
             crate(p, -202, 150, 1.05);
             crate(p, -193, 92, .71);
         } else
@@ -988,7 +996,7 @@ static bool render_scene(HDC target, RECT area, const DsWorld *world, double bea
         /* A road and a passage can share a bearing. Aim at the chosen doorway. */
         unsigned count = 0, slot = 0;
         for (unsigned i = 0; i < world->exit_count; ++i) {
-            if (world->exits[i].way != facing) continue;
+            if (ds_door_bearing(world,i) != (int)facing) continue;
             if (i == exit_id) slot = count;
             ++count;
         }

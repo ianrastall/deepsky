@@ -3,6 +3,130 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Each number is the cell of a room, in reading order across three rows.
+ * The first cell is a central hub with all four neighbors. Consecutive
+ * rooms share a wall, preserving the packed passages in both directions. */
+unsigned ds_floor_plan(const DsLevelRec *level, uint8_t cells[64]) {
+    static const uint8_t plans[][4][16] = {{{5, 6, 7, 3, 2, 1, 0, 4, 8, 9},
+                                            {5, 6, 10, 9, 8, 4, 0, 1, 2, 3},
+                                            {6, 7, 11, 10, 9, 8, 4, 5, 1, 2},
+                                            {6, 7, 11, 10, 9, 5, 4, 0, 1, 2}},
+                                           {{7, 8, 9, 4, 3, 2, 1, 0, 5, 6, 11, 12, 13},
+                                            {7, 8, 9, 4, 3, 2, 1, 6, 5, 10, 11, 12, 13},
+                                            {7, 8, 13, 12, 11, 10, 5, 6, 1, 2, 3, 4, 9},
+                                            {7, 8, 13, 12, 11, 6, 5, 0, 1, 2, 3, 4, 9}},
+                                           {{8, 9, 10, 4, 5, 11, 17, 16, 15, 14, 13, 12, 6, 7, 1, 2},
+                                            {8, 9, 10, 16, 17, 11, 5, 4, 3, 2, 1, 7, 6, 12, 13, 14},
+                                            {8, 9, 15, 14, 13, 7, 6, 0, 1, 2, 3, 4, 5, 11, 17, 16},
+                                            {8, 9, 15, 16, 17, 11, 5, 4, 3, 2, 1, 0, 6, 7, 13, 14}}};
+    unsigned n = level->space_count, cols = (n + 2) / 3;
+    if (n != 10 && n != 13 && n != 16) return 0;
+    const uint8_t *pattern = plans[cols - 4][level->seed & 3];
+    for (unsigned i = 0; i < n; ++i) {
+        unsigned cell = pattern[i];
+        if (level->seed & 4) cell = (2 - cell / cols) * cols + cell % cols;
+        cells[i] = (uint8_t)cell;
+    }
+    return cols;
+}
+
+static unsigned bearing(unsigned a, unsigned b, unsigned cols) {
+    if (a + cols == b) return 2;
+    if (b + cols == a) return 0;
+    if (a / cols == b / cols && a + 1 == b) return 1;
+    if (a / cols == b / cols && b + 1 == a) return 3;
+    return 4;
+}
+
+/* The packed LINK table is the guaranteed path through every floor. Expand
+ * it from the level seeds when mounting, keeping the original link IDs and
+ * world hash intact for existing journeys. Only expand a generated chain,
+ * never add a bypass to a custom floor with its own passages. */
+DsLinkRec *ds_floor_links(const DsBinFile *bin, uint32_t *count) {
+    uint32_t ns, nl, ne;
+    const DsSiteRec *sites = ds_bin_section(bin, DS_TAG_SITE, sizeof(DsSiteRec), &ns);
+    const DsLevelRec *levels = ds_bin_section(bin, DS_TAG_LEVL, sizeof(DsLevelRec), &nl);
+    const DsLinkRec *raw = ds_bin_section(bin, DS_TAG_LINK, sizeof(DsLinkRec), &ne);
+    if (!sites || !levels || !raw || !ne || !nl) return NULL;
+    uint32_t *first = calloc(nl, sizeof(*first));
+    if (!first) return NULL;
+    for (uint32_t i = 0; i < ne; ++i) {
+        const DsLinkRec *e = raw + i;
+        if (e->to_body_id != DS_NONE_U16 || e->from_site != e->to_site || e->from_level != e->to_level) continue;
+        if (e->from_site >= ns) continue;
+        const DsSiteRec *site = &sites[e->from_site];
+        if (e->from_level >= site->level_count || site->first_level >= nl ||
+            e->from_level >= nl - site->first_level)
+            continue;
+        uint32_t id = site->first_level + e->from_level;
+        if (first[id] == UINT32_MAX) continue;
+        if (!first[id]) first[id] = i + 1;
+        if (e->from_space != i + 1 - first[id] || e->to_space != e->from_space + 1 ||
+            e->to_space >= levels[id].space_count || e->way != e->to_space % 4 ||
+            e->back_way != (e->way + 2u) % 4 || e->link_kind || e->gate_id || e->init_state)
+            first[id] = UINT32_MAX;
+    }
+    uint64_t capacity = ne;
+    for (uint32_t i = 0; i < nl; ++i) capacity += levels[i].space_count;
+    DsLinkRec *links = capacity <= UINT32_MAX / 2 ? malloc((size_t)capacity * sizeof(*links)) : NULL;
+    if (!links) {
+        free(first);
+        return NULL;
+    }
+    memcpy(links, raw, ne * sizeof(*links));
+    uint32_t used = ne;
+    for (uint32_t i = 0; i < nl; ++i) {
+        const DsLevelRec *l = &levels[i];
+        uint8_t cells[64];
+        unsigned n = l->space_count, cols = ds_floor_plan(l, cells);
+        if (!first[i] || first[i] > ne || !cols || n - 2 > ne - first[i]) continue;
+        DsLinkRec *path = links + first[i] - 1;
+        if (path[n - 2].from_site != l->site_id || path[n - 2].from_level != l->level_id ||
+            path[n - 2].to_space != n - 1 || path[n - 2].to_body_id != DS_NONE_U16)
+            continue;
+        for (unsigned j = 1; j < n; ++j) {
+            DsLinkRec *e = &path[j - 1];
+            e->way = (uint8_t)bearing(cells[j - 1], cells[j], cols);
+            e->back_way = (e->way + 2u) % 4;
+        }
+        /* Connect every hub neighbor. Collect other shared walls first so
+         * the one-way passage can never replace a two-way hub door. */
+        uint8_t from[16], to[16];
+        unsigned extra = 0;
+        for (unsigned a = 0; a < n; ++a) {
+            for (unsigned b = a + 2; b < n; ++b) {
+                if (bearing(cells[a], cells[b], cols) == 4) continue;
+                from[extra] = (uint8_t)a;
+                to[extra++] = (uint8_t)b;
+            }
+        }
+        unsigned chute = extra > 3 ? 3 + (unsigned)((l->seed >> 4) % (extra - 3)) : extra;
+        for (unsigned j = 0; j < extra; ++j) {
+            unsigned a = from[j], b = to[j];
+            unsigned bits = (unsigned)(l->seed >> ((8 + 4 * j) % 56));
+            if (a && j != chute && (a == 1 || (bits & 3) == 0)) continue;
+            if (j == chute && (bits & 8)) {
+                a = to[j];
+                b = from[j];
+            }
+            DsLinkRec e = {0};
+            e.link_id = used;
+            e.from_site = e.to_site = l->site_id;
+            e.from_level = e.to_level = l->level_id;
+            e.from_space = (uint16_t)a;
+            e.to_space = (uint16_t)b;
+            e.to_body_id = DS_NONE_U16;
+            e.way = (uint8_t)bearing(cells[a], cells[b], cols);
+            e.back_way = j == chute ? 0xff : (e.way + 2u) % 4;
+            e.squares = (uint8_t)(1 + (bits >> 4) % 3);
+            links[used++] = e;
+        }
+    }
+    free(first);
+    *count = used;
+    return links;
+}
+
 const DsOrbitalEdge *ds_orbit_between(const DsOrbitalEdge *edges, uint32_t count, uint16_t from, uint16_t to) {
     for (uint32_t i = 0; i < count; ++i) {
         const DsOrbitalEdge *e = &edges[i];
@@ -44,8 +168,7 @@ bool ds_home_routes(const DsBinFile *bin, const DsBodyManifest *bodies, uint32_t
     p.sites = ds_bin_section(bin, DS_TAG_SITE, sizeof(DsSiteRec), &p.site_count);
     p.levels = ds_bin_section(bin, DS_TAG_LEVL, sizeof(DsLevelRec), &nl);
     const DsSpaceRec *rooms = ds_bin_section(bin, DS_TAG_SPCE, sizeof(DsSpaceRec), &p.space_count);
-    const DsLinkRec *links = ds_bin_section(bin, DS_TAG_LINK, sizeof(DsLinkRec), &ne);
-    if (!p.sites || !p.levels || !rooms || !links || !body_count || !ne || ne > UINT32_MAX / 2 ||
+    if (!p.sites || !p.levels || !rooms || !body_count ||
         p.site_count > UINT32_MAX - p.space_count)
         return false;
 
@@ -73,6 +196,8 @@ bool ds_home_routes(const DsBinFile *bin, const DsBodyManifest *bodies, uint32_t
     uint32_t port = node(&p, bodies[0].primary_hub_site, 0, 0);
     if (port >= p.space_count) return false;
 
+    DsLinkRec *links = ds_floor_links(bin,&ne);
+    if (!links) return false;
     uint32_t n = p.space_count + p.site_count;
     uint32_t *head = malloc((size_t)n * sizeof(*head)), *queue = malloc((size_t)n * sizeof(*queue));
     uint32_t *ticks = malloc((size_t)n * sizeof(*ticks));
@@ -133,6 +258,7 @@ bool ds_home_routes(const DsBinFile *bin, const DsBodyManifest *bodies, uint32_t
     out->reachable = tail;
     ok = true;
 done:
+    free(links);
     free(head);
     free(arcs);
     free(queue);

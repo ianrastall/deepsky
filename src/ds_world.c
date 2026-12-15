@@ -229,6 +229,7 @@ static bool valid_planet_layout(const DsPlanetView *p) {
 }
 
 static void unmount_planet(DsPlanetView *p) {
+    free(p->links);
     free(p->routes.ticks);
     free(p->index);
     free(p->refs);
@@ -346,7 +347,7 @@ static bool mount_planet(DsWorld *w, uint16_t body_id) {
     p->sites     = (const DsSiteRec        *)ds_bin_section(&p->bin, DS_TAG_SITE, sizeof(DsSiteRec),        &p->site_count);
     p->levels    = (const DsLevelRec       *)ds_bin_section(&p->bin, DS_TAG_LEVL, sizeof(DsLevelRec),       &p->level_count);
     p->spaces    = (const DsSpaceRec       *)ds_bin_section(&p->bin, DS_TAG_SPCE, sizeof(DsSpaceRec),       &p->space_count);
-    p->links     = (const DsLinkRec        *)ds_bin_section(&p->bin, DS_TAG_LINK, sizeof(DsLinkRec),        &p->link_count);
+    p->links     = ds_floor_links(&p->bin, &p->link_count);
     p->societies = (const DsSocietyRec     *)ds_bin_section(&p->bin, DS_TAG_SOCI, sizeof(DsSocietyRec),     &p->society_count);
     p->factions  = (const DsFactionRec     *)ds_bin_section(&p->bin, DS_TAG_FACT, sizeof(DsFactionRec),     &p->faction_count);
     p->mechs     = (const DsMechanismRec   *)ds_bin_section(&p->bin, DS_TAG_MECH, sizeof(DsMechanismRec),   &p->mech_count);
@@ -357,7 +358,7 @@ static bool mount_planet(DsWorld *w, uint16_t body_id) {
     p->rules     = (const DsRuleRec        *)ds_bin_section(&p->bin, DS_TAG_RULE, sizeof(DsRuleRec),        &p->rule_count);
     p->locks     = (const DsLockQueryRec   *)ds_bin_section(&p->bin, DS_TAG_LOCK, sizeof(DsLockQueryRec),   &p->lock_count);
 
-    if (!valid_planet_layout(p) || !index_planet(p) || (body_id == 0 && !refresh_port_routes(w,p))) {
+    if (!p->links || !valid_planet_layout(p) || !index_planet(p) || (body_id == 0 && !refresh_port_routes(w,p))) {
         snprintf(w->last_err, sizeof(w->last_err), "Cannot validate or index planet tables: %s", full_path);
         unmount_planet(p);
         return false;
@@ -401,7 +402,7 @@ static void spawn_fresh_party(DsWorld *w) {
     vm->vessel.supply = 16; vm->vessel.supply_max = 20;
     for (int s = 0; s < 6; ++s) vm->vessel.sys[s] = 95u;
 
-    vm->actor_count = 7u;
+    vm->actor_count = DS_PARTY_SIZE;
     for (uint8_t i = 0u; i < 5u; ++i) {
         DsActor *a = &vm->actors[i];
         const DsCallingDef *cd = &w->core.callings[calls[i] % w->core.calling_count];
@@ -432,17 +433,6 @@ static void spawn_fresh_party(DsWorld *w) {
         if (i == 0u) a->base.tech_bits[22u / 32u] |= (1u << (22u % 32u));
         for (int k = 0; k < 5; ++k) a->base.equip_item[k] = cd->kit_items[k];
         a->base.equip_item[5] = DS_NONE_U16;
-    }
-
-    /* Two encounter sentries reset on site entry */
-    for (uint8_t f = 5u; f < 7u; ++f) {
-        DsActor *e = &vm->actors[f];
-        e->is_active = 1u; e->is_foe = 1u;
-        snprintf(e->base.name, sizeof(e->base.name), "Ward Sentry %u", (unsigned)(f - 4u));
-        e->base.hp = 22; e->base.hp_max = 22;
-        e->base.guard = 12; e->base.soak = 1;
-        e->base.band = DS_BAND_MID;
-        e->material_bits = DS_MAT_CONDUCTIVE;
     }
 
     /* Seed universal starter laws */
@@ -511,6 +501,13 @@ static void rebuild_clue_prose(DsWorld *w) {
     }
 }
 
+/* Keep all four hub doors on the numbered keys before stairs and roads.
+ * Start with East so the original first passage stays on key 5. */
+static unsigned hub_order(const DsExitView *e, uint32_t site, uint16_t level) {
+    if (e->to_body_id != DS_NONE_U16 || e->to_site != site || e->to_level != level || e->way >= 4) return 4;
+    return (e->way + 3u) % 4;
+}
+
 static void refresh_exits(DsWorld *w) {
     w->exit_count = 0u;
     if (!w->planet.loaded || !w->cur_site || !w->cur_space) return;
@@ -543,6 +540,7 @@ static void refresh_exits(DsWorld *w) {
         ev->way        = fwd ? lk->way        : lk->back_way;
         ev->link_kind  = lk->link_kind;
         ev->squares    = lk->squares;
+        ev->one_way    = lk->back_way == 0xff;
         ev->fuel_cost = orbit ? orbit->fuel_cost : 0u;
         ev->travel_ticks = orbit ? orbit->travel_ticks : (lk->squares ? lk->squares : 1u);
         ev->state      = ds_world_link_state(w, lk);
@@ -564,10 +562,65 @@ static void refresh_exits(DsWorld *w) {
             if (w->cur_level && ev->to_space < w->cur_level->space_count) {
                 tsp = &w->planet.spaces[w->cur_level->first_space + ev->to_space];
             }
-            ds_world_space_label(w, tsp, ev->dest_label, sizeof(ev->dest_label));
+            char label[64];
+            ds_world_space_label(w, tsp, label, sizeof(label));
+            snprintf(ev->dest_label, sizeof(ev->dest_label), "S%u  %s%s", ev->to_space,
+                     lk->back_way == 0xff ? "One-way · " : "", label);
             snprintf(ev->coord_label, sizeof(ev->coord_label), "L%u:S%u", (unsigned)ev->to_level, (unsigned)ev->to_space);
         }
+        if (w->cur_space->space_kind == DS_SPACE_HUB) {
+            unsigned rank = hub_order(ev, sid, lid);
+            while (ev > w->exits && rank < hub_order(ev - 1, sid, lid)) {
+                DsExitView previous = ev[-1];
+                ev[-1] = *ev;
+                *ev = previous;
+                --ev;
+            }
+        }
     }
+}
+
+/* Sorted, sparse level records. No map allocation for untouched sites. */
+static uint64_t survey_key(DsSurvey v) {
+    return ((uint64_t)v.body << 48) | ((uint64_t)v.site << 16) | v.level;
+}
+
+static uint32_t survey_slot(const DsWorld *w, uint64_t key) {
+    uint32_t lo = 0, hi = w->survey_count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (survey_key(w->surveys[mid]) < key) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+uint64_t ds_world_visited(const DsWorld *w, uint16_t level) {
+    if (!w->cur_site || level >= w->cur_site->level_count) return 0;
+    uint64_t key = survey_key((DsSurvey){w->cur_site->site_id, w->planet.body_id, level, 0});
+    uint32_t at = survey_slot(w, key);
+    return at < w->survey_count && survey_key(w->surveys[at]) == key ? w->surveys[at].rooms : 0;
+}
+
+static bool record_visit(DsWorld *w, DsSurvey v) {
+    uint64_t key = survey_key(v);
+    uint32_t at = survey_slot(w, key);
+    if (at < w->survey_count && survey_key(w->surveys[at]) == key) {
+        w->surveys[at].rooms |= v.rooms;
+        return true;
+    }
+    if (w->survey_count == w->survey_capacity) {
+        uint32_t cap = w->survey_capacity ? w->survey_capacity * 2 : 16;
+        if (cap <= w->survey_capacity) return false;
+        DsSurvey *data = realloc(w->surveys, cap * sizeof(*data));
+        if (!data) return false;
+        w->surveys = data;
+        w->survey_capacity = cap;
+    }
+    memmove(w->surveys + at + 1, w->surveys + at, (w->survey_count - at) * sizeof(v));
+    w->surveys[at] = v;
+    ++w->survey_count;
+    return true;
 }
 
 bool ds_world_enter(DsWorld *w, uint16_t body_id, uint32_t site_id,
@@ -607,6 +660,14 @@ bool ds_world_enter(DsWorld *w, uint16_t body_id, uint32_t site_id,
         w->cur_space = &w->synth_space;
     }
 
+    if (w->cur_level && space_id < 64 &&
+        !record_visit(w, (DsSurvey){site_id, body_id, level_id, UINT64_C(1) << space_id})) {
+        snprintf(w->last_err, sizeof(w->last_err), "Could not record room discovery.");
+        return false;
+    }
+    DsWorldCoord old = w->vm.party_coord;
+    if (old.body_id != body_id || old.site_id != site_id || old.level_id != level_id || old.space_id != space_id)
+        w->vm.actor_count = DS_PARTY_SIZE;
     /* Update party_coord and apply persistent DsDeltaSpace channels if modified */
     w->vm.party_coord.system_id = w->system_id;
     w->vm.party_coord.body_id   = body_id;
@@ -736,10 +797,31 @@ static bool load_delta_if_present(DsWorld *w, const char *delta_path,
         return false;
     }
 
+    uint32_t count = 0;
+    const DsSurvey *maps = ds_bin_section(&dbin, DS_TAG_DMAP, sizeof(DsSurvey), &count);
+    if (!maps && (count || ds_bin_section(&dbin, DS_TAG_DMAP, 0, NULL))) goto invalid_history;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!maps[i].rooms || maps[i].body >= w->sys.body_count ||
+            (i && survey_key(maps[i - 1]) >= survey_key(maps[i])) || !record_visit(w, maps[i]))
+            goto invalid_history;
+    }
+    count = 0;
+    if (!load_array(&dbin, DS_TAG_DFOE, vm->actors + DS_PARTY_SIZE, &count, sizeof(DsActor), 2))
+        goto invalid_history;
+    for (uint32_t i = 0; i < count; ++i) {
+        DsActor *foe = &vm->actors[DS_PARTY_SIZE + i];
+        if (!foe->is_foe || foe->base.band > DS_BAND_BACK) goto invalid_history;
+        foe->base.name[sizeof(foe->base.name) - 1] = 0;
+    }
+    vm->actor_count = (uint8_t)(DS_PARTY_SIZE + count);
     w->has_delta_file = true;
     w->last_save_hash = dbin.header->content_hash;
     ds_bin_close(&dbin);
     return true;
+invalid_history:
+    snprintf(w->last_err, sizeof(w->last_err), "Invalid exploration or encounter record.");
+    ds_bin_close(&dbin);
+    return false;
 }
 
 /* Embedded worlds share a save across moves/renames on the same account.
@@ -787,6 +869,11 @@ int ds_world_save_delta(DsWorld *w, uint8_t focused_hero, int8_t pos_x, int8_t p
     ds_bin_writer_add(&wr, DS_TAG_DRNG, sizeof(uint64_t), 1u, &w->vm.rng_state, 0u);
     ds_bin_writer_add(&wr, DS_TAG_META, sizeof(DsSaveMeta),       1u,                     &meta,               0u);
     ds_bin_writer_add(&wr, DS_TAG_PRTY, sizeof(DsHeroState),      DS_PARTY_SIZE,          heroes,              0u);
+    if (w->survey_count)
+        ds_bin_writer_add(&wr, DS_TAG_DMAP, sizeof(DsSurvey), w->survey_count, w->surveys, 0u);
+    if (w->vm.actor_count > DS_PARTY_SIZE)
+        ds_bin_writer_add(&wr, DS_TAG_DFOE, sizeof(DsActor), w->vm.actor_count - DS_PARTY_SIZE,
+                          w->vm.actors + DS_PARTY_SIZE, 0u);
     ds_bin_writer_add(&wr, DS_TAG_DSPC, sizeof(DsDeltaSpace),     w->dspace_count,        w->dspaces,          0u);
     ds_bin_writer_add(&wr, DS_TAG_DLAW, sizeof(DsDeltaLaw),       w->vm.law_count,        w->vm.laws,          0u);
     ds_bin_writer_add(&wr, DS_TAG_DTRM, sizeof(DsDeltaTerm),      w->dterm_count,         w->dterms,           0u);
@@ -808,6 +895,9 @@ int ds_world_save_delta(DsWorld *w, uint8_t focused_hero, int8_t pos_x, int8_t p
 }
 
 static void release_world(DsWorld *w) {
+    free(w->surveys);
+    w->surveys = NULL;
+    w->survey_count = w->survey_capacity = 0;
     unmount_planet(&w->planet);
     ds_bin_close(&w->sys.bin);
     ds_bin_close(&w->core.bin);
@@ -832,6 +922,7 @@ static bool start_homeworld(DsWorld *w) {
             return false;
         }
     } while (draw < discard);
+    w->vm.rng_state = wmix64(w->vm.rng_state ^ draw);
     uint32_t rank = draw % r->hubs;
     for (uint32_t i = 0; i < p->site_count; ++i) {
         if (!p->sites[i].level_count) continue;
@@ -969,7 +1060,7 @@ bool ds_world_random_drop(DsWorld *w, char *out_msg, size_t msg_cap) {
         uint32_t sid = (start + step) % w->planet.site_count;
         const DsSiteRec *st = &w->planet.sites[sid];
         if (st->level_count > 0u && st->danger_tier <= 4u) {
-            ds_world_enter(w, w->planet.body_id, sid, 0u, 0u);
+            if (!ds_world_enter(w, w->planet.body_id, sid, 0u, 0u)) return false;
             snprintf(out_msg, msg_cap, "Random Drop -> %s in %s (%s, Tier %u).",
                      w->lex_seg[5], w->lex_seg[2], w->lex_seg[3], st->tech_tier);
             return true;
@@ -988,6 +1079,7 @@ static DsDeltaSpace *conduit_space(DsWorld *w, const DsConduitEdgeRec *ce) {
 }
 
 bool ds_world_operate_mech(DsWorld *w, uint8_t hero_idx, char *out_msg, size_t msg_cap) {
+    if (!ds_vm_available(&w->vm, hero_idx)) return false;
     if (!w->cur_mech) {
         snprintf(out_msg, msg_cap, "No physical mechanism in this space.");
         return false;
@@ -1029,13 +1121,34 @@ bool ds_world_operate_mech(DsWorld *w, uint8_t hero_idx, char *out_msg, size_t m
     return true;
 }
 
+/* Each body has its own lock IDs. Keep evidence in the existing sparse
+ * variables, separate from both payouts and failed attempts. */
+static uint32_t lock_key(const DsWorld *w, uint32_t lock_id) {
+    return ((uint32_t)w->planet.body_id << 14) | lock_id;
+}
+
+unsigned ds_world_evidence(const DsWorld *w) {
+    if (!w->cur_lock) return 0;
+    unsigned bits = (unsigned)get_var(w, 0x20000000u | lock_key(w, w->cur_lock->lock_id)) & 7u;
+    for (uint32_t i = 0; i < w->vm.law_count; ++i) {
+        if (w->vm.laws[i].law_id == 5601 && w->vm.laws[i].status >= 2) bits |= 8u;
+    }
+    return bits;
+}
+
 bool ds_world_inspect_space(DsWorld *w, uint8_t hero_idx, char *out_msg, size_t msg_cap) {
-    (void)hero_idx;
-    if (!w->cur_site || !w->cur_space) return false;
+    if (!w->cur_site || !w->cur_space || !ds_vm_available(&w->vm, hero_idx)) return false;
     uint32_t added_before = w->dterm_count;
 
-    /* Enroll all site terms into the player's Ledger when inspecting a clue room */
-    if (w->cur_lock) {
+    if (w->cur_lock && w->cur_space->level_id == w->cur_lock->level_id) {
+        unsigned room = w->cur_space->space_id;
+        if (room >= 1 && room <= 3) {
+            unsigned bits = (ds_world_evidence(w) & 7u) | (1u << (room - 1));
+            if (!set_var(w, 0x20000000u | lock_key(w, w->cur_lock->lock_id), (int32_t)bits)) {
+                snprintf(out_msg, msg_cap, "No space left for new clues.");
+                return false;
+            }
+        }
         uint16_t want_scope = (uint16_t)(w->cur_site->site_id & 0xFFFFu);
         for (uint32_t i = 0u; i < w->planet.term_count; ++i) {
             if (w->planet.terms[i].scope_id == want_scope) {
@@ -1045,6 +1158,7 @@ bool ds_world_inspect_space(DsWorld *w, uint8_t hero_idx, char *out_msg, size_t 
         /* If in Cache room 4, also teach the carried law (5601) */
         if (w->cur_space->space_id == 4u) {
             DsExecCtx ctx; memset(&ctx, 0, sizeof(ctx));
+            ctx.actor_idx = hero_idx;
             DsEffectOp learn = { DS_OP_LEARN_LAW, DS_TGT_SELF, 0, 2, 5601, 0, 0 };
             ds_vm_exec(&w->vm, &ctx, &learn, 1u);
         }
@@ -1059,11 +1173,6 @@ bool ds_world_inspect_space(DsWorld *w, uint8_t hero_idx, char *out_msg, size_t 
              w->space_name, w->cur_space->tech_tier,
              w->vm.space_ch[DS_SPCH_WATER], w->vm.space_ch[DS_SPCH_POWER]);
     return true;
-}
-
-/* The high two bits distinguish lock variables. Legacy keys refer to body zero. */
-static uint32_t lock_key(const DsWorld *w, uint32_t lock_id) {
-    return ((uint32_t)w->planet.body_id << 14) | lock_id;
 }
 
 bool ds_world_lock_is_solved(const DsWorld *w, uint32_t lock_id) {
@@ -1109,6 +1218,41 @@ bool ds_world_submit_lock(DsWorld *w, const int32_t *vals, uint8_t val_count,
 
     snprintf(out_msg, msg_cap, "The record does not tally. (Attempt %u; -15%% payout)", att + 1u);
     return false;
+}
+
+/* The forge stores three groups of observations and four carried-law facts
+ * just before each query (the same layout used by rebuild_clue_prose). */
+bool ds_world_deduce(DsWorld *w, char *out_msg, size_t msg_cap) {
+    const DsLockQueryRec *lock = w->cur_lock;
+    if (!lock) return false;
+    if (ds_world_lock_is_solved(w, lock->lock_id)) {
+        snprintf(out_msg, msg_cap, "The case is already settled.");
+        return true;
+    }
+    unsigned evidence = ds_world_evidence(w);
+    if (evidence != 15) {
+        snprintf(out_msg, msg_cap, "Still needed on L%u%s%s%s%s.", lock->level_id,
+                 evidence & 1 ? "" : "  S1 manifest", evidence & 2 ? "" : "  S2 marks",
+                 evidence & 4 ? "" : "  S3 trade roll", evidence & 8 ? "" : "  S4 cache");
+        return false;
+    }
+    uint32_t q = lock->first_query_atom;
+    snprintf(out_msg, msg_cap, "No unique answer yet. The party holds off.");
+    if (q < 11 || q > w->planet.atom_count || lock->query_atom_count != 4 ||
+        lock->query_atom_count > w->planet.atom_count - q || lock->blank_count != 1) return false;
+    DsDatalog facts;
+    if (!ds_dl_init(&facts, 16)) return false;
+    bool ok = true;
+    for (uint32_t i = q - 11; i < q; ++i)
+        if (!ds_dl_add_fact(&facts, &w->planet.atoms[i])) ok = false;
+    DsLockResults result;
+    ok = ok && ds_dl_query_lock(&facts, w->planet.atoms, lock, &result) && result.count == 1;
+    ds_dl_free(&facts);
+    if (!ok) return false;
+    char receipt[100];
+    bool solved = ds_world_submit_lock(w, result.vals[0], lock->blank_count, receipt, sizeof(receipt));
+    snprintf(out_msg, msg_cap, "%s supplied the lot. %s", ds_world_term_name(w, (uint32_t)result.vals[0][0]), receipt);
+    return solved;
 }
 
 uint32_t ds_world_collect_candidates(const DsWorld *w, uint8_t term_kind, bool all_ledger,

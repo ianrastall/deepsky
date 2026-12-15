@@ -133,6 +133,7 @@ static void test_hud(bool save) {
     app->hover_kind = DS_HIT_EXIT;
     app->hover_param = 0;
     assert(east != render(save ? "hover.bmp" : NULL, 1360, 822, 4, 0, false));
+    w->vm.rng_state = 0;
     click_target(DS_HIT_EXIT, 0);
     assert(app->walk.active && app->walk.turn_ms == 0 && !app->walk.quarters);
     advance_walk(app, app->walk.start + 455);
@@ -145,12 +146,14 @@ static void test_hud(bool save) {
     click_target(DS_HIT_ACTION, 0);
     assert(w->vm.mech_state_count && render(NULL, 1360, 822, 4, 0, false) != before);
     click_target(DS_HIT_ACTION, 2);
-    assert(app->lock_ui.active);
+    assert(app->left_tab == DS_LTAB_SCENE && strstr(app->banner_note, "Still needed"));
+    assert(!ds_world_lock_attempts(w, w->cur_lock->lock_id));
     render(save ? "lock.bmp" : NULL, 1360, 822, 4, 0, false);
-    assert(choice_key(app, VK_NUMPAD1, false, false) && app->lock_ui.blank_vals[0] >= 0);
-    assert(choice_key(app, VK_TAB, false, false) && app->lock_ui.blank_vals[0] == -1);
-    assert(choice_key(app, VK_ESCAPE, false, false) && !app->lock_ui.active);
-    reset_lock_ui(app);
+    click_target(DS_HIT_HERO, 3);
+    assert(app->right_page == DS_RPAGE_CHAR && app->viewed_hero == 3);
+    assert(choice_key(app, VK_NUMPAD1, false, false) && strstr(app->banner_note, "Vera"));
+    assert(app->viewed_hero == 3);
+    app->left_tab = DS_LTAB_VIEW;
     assert(ds_world_enter(w, 0, 20, 0, 0));
     welcome(app);
     render(NULL, 1360, 822, 4, 0, false);
@@ -166,6 +169,14 @@ static void test_hud(bool save) {
     w->vm.vessel.fuel = 80;
     w->vm.currency[0] = 412;
     click_target(DS_HIT_REFUEL, 0);
+    assert(app->pending == DS_HIT_REFUEL && w->vm.vessel.fuel == 80);
+    render(save ? "confirm.bmp" : NULL, 1280,720,4,0,false);
+    click_target(DS_HIT_CANCEL, 0);
+    assert(w->vm.currency[0] == 412 && !app->pending);
+    render(NULL, 1280,720,4,0,false);
+    click_target(DS_HIT_REFUEL, 0);
+    render(NULL, 1280,720,4,0,false);
+    click_target(DS_HIT_CONFIRM, 0);
     assert(app->right_page == DS_RPAGE_HULL && w->vm.vessel.fuel == 100 && w->vm.currency[0] == 392);
     render(save ? "hull.bmp" : NULL, 1280, 720, 4, 0, false);
 }
@@ -204,12 +215,73 @@ static void test_keys(bool save) {
     assert(choice_key(app, '5', false, false) && !app->walk.active && w->vm.party_coord.space_id == 1);
 }
 
+static void test_survey(bool save) {
+    DsHudApp *app = &st.app;
+    DsWorld *w = &app->world;
+    app->expanded = false;
+    app->zoom_tier = 6;
+    app->right_page = DS_RPAGE_MAP;
+    app->left_tab = DS_LTAB_VIEW;
+    uint32_t site = 40;
+    assert(ds_world_enter(w, 0, site, 0, 0));
+    welcome(app);
+    uint64_t first = render(save ? "start-map.bmp" : NULL, 1360, 822, 4, 0, false);
+    app->focus_kind = DS_HIT_EXIT;
+    app->focus_param = 3;
+    assert(render(NULL, 1360, 822, 4, 0, false) != first);
+    app->focus_kind = DS_HIT_NONE;
+    unsigned rooms = 0, levels = 0;
+    for (uint32_t i = 0; i < app->hit_count; ++i) {
+        const DsHitRect *h = &app->hits[i];
+        rooms += h->kind == DS_HIT_MAP_ROOM;
+        levels += h->kind == DS_HIT_MAP_LEVEL;
+    }
+    assert(rooms == 1 && levels == 1);
+    assert(ds_world_enter(w, 0, site, 1, 0));
+    for (uint16_t room = 0; room < 9; ++room) assert(ds_world_enter(w, 0, site, 0, room));
+    welcome(app);
+    render(save ? "survey-party.bmp" : NULL, 1360, 822, 4, 0, false);
+    uint64_t rng = w->vm.rng_state, ticks = w->vm.world_ticks;
+    DsWorldCoord before = w->vm.party_coord;
+    click_target(DS_HIT_MAP_ROOM, 2);
+    assert(app->browsing && app->map_room == 2 && !app->walk.active);
+    render(save ? "survey-browse.bmp" : NULL, 1360, 822, 4, 0, true);
+    for (unsigned i = 0; i < app->hit_count; ++i) {
+        const DsHitRect *h = &app->hits[i];
+        if (h->kind == DS_HIT_MAP_LEVEL && h->param1 == 1)
+            handle_click(app, (h->left + h->right) / 2, (h->top + h->bottom) / 2);
+    }
+    assert(app->map_level == 1);
+    render(NULL, 1360, 822, 4, 0, true);
+    click_target(DS_HIT_MAP_ROOM, 0);
+    assert(!memcmp(&before, &w->vm.party_coord, sizeof(before)) && w->vm.rng_state == rng &&
+           w->vm.world_ticks == ticks);
+    assert(!app->walk.active && ds_world_visited(w, 1) == 1 && ds_world_visited(w, 0) == 511);
+    click_target(DS_HIT_RANDOM_BTN, 0);
+    assert(app->pending && w->vm.rng_state == rng);
+    render(NULL, 1360, 822, 4, 0, false);
+    click_target(DS_HIT_CANCEL, 0);
+    assert(!app->pending && w->vm.rng_state == rng);
+    assert(ds_world_enter(w, 0, site, 0, 0));
+    app->expanded = true;
+    app->right_page = DS_RPAGE_CHAR;
+    w->vm.rng_state = 24;
+    travel(app, 0);
+    assert(app->walk.active);
+    advance_walk(app, UINT64_MAX);
+    assert(w->vm.actor_count == 7 && app->right_page == DS_RPAGE_MAP && !app->browsing && !app->expanded);
+    rng = w->vm.rng_state;
+    render(save ? "encounter.bmp" : NULL, 1360, 822, 4, 0, false);
+    assert(w->vm.rng_state == rng);
+}
+
 /* Exercise the Win32 router itself in a hidden window. No system input or
  * global focus changes are needed. WM_DESTROY releases the test world. */
 static void test_window_keys(void) {
     DsHudApp *app = &st.app;
     DsWorld *w = &app->world;
     assert(ds_world_enter(w, 0, 0, 0, 0));
+    w->vm.rng_state = 0;
     WNDCLASSW wc = {0};
     wc.hInstance = GetModuleHandleW(NULL);
     wc.lpfnWndProc = hud_wndproc;
@@ -229,17 +301,27 @@ static void test_window_keys(void) {
     SendMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
     assert(!app->walk.active && w->vm.party_coord.space_id == 1 && app->expanded);
     SendMessageW(hwnd, WM_KEYDOWN, VK_NUMPAD3, 0);
-    assert(app->lock_ui.active && !app->expanded);
+    assert(!app->expanded && strstr(app->banner_note, "Tomas") && strstr(app->banner_note, "Still needed"));
+    SendMessageW(hwnd, WM_KEYDOWN, VK_F2, 0);
+    assert(app->viewed_hero == 1 && app->right_page == DS_RPAGE_CHAR);
     SendMessageW(hwnd, WM_KEYDOWN, '1', 0);
-    assert(app->lock_ui.blank_vals[0] >= 0);
+    assert(strstr(app->banner_note, "Vera") && app->viewed_hero == 1);
     SendMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
     SendMessageW(hwnd, WM_KEYDOWN, VK_NUMPAD5, 0);
     assert(app->walk.active);
     app->walk.start -= 2000;
     SendMessageW(hwnd, WM_TIMER, WALK_TIMER, 0);
     assert(!app->walk.active && w->vm.party_coord.space_id == 0);
-    assert(w->exit_count == 5);
-    SendMessageW(hwnd, WM_KEYDOWN, '9', 0);
+    assert(w->exit_count == 8);
+    for (unsigned i=0; i<4; ++i) assert(w->exits[i].way==(i+1)%4);
+    for (unsigned i=0; i<11; ++i) SendMessageW(hwnd, WM_KEYDOWN, VK_TAB, 0);
+    SendMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0);
+    assert(app->pending == DS_HIT_EXIT && w->planet.body_id == 0);
+    SendMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+    assert(!app->pending && w->planet.body_id == 0);
+    for (unsigned i=0; i<11; ++i) SendMessageW(hwnd, WM_KEYDOWN, VK_TAB, 0);
+    SendMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0);
+    SendMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0);
     assert(w->planet.body_id != 0);
     DestroyWindow(hwnd);
     UnregisterClassW(wc.lpszClassName, wc.hInstance);
@@ -292,6 +374,7 @@ int main(int argc, char **argv) {
     objects = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     test_hud(save);
     test_keys(save);
+    test_survey(save);
     assert(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) == objects);
     test_window_keys();
     puts("Offscreen wireframe tests passed.");

@@ -39,11 +39,19 @@ Use `-SkipCompile` to generate external files with an existing forge executable.
 
 On a fresh journey, DeepSky chooses a ground-floor hub on Homeworld at random. Every site with a built level has an equal chance, including the launch port. The welcome message identifies your starting site. A saved journey resumes at its recorded location. To try another start without affecting an existing save, use a separate world directory as shown above.
 
-![Hub Landing and the survey plan with three other directions](docs/survey.png)
+![Hub Landing and a surveyed floor with four hub exits, loops and a one-way shortcut](docs/survey.png)
 
 The game opens in **View** with the **Map** alongside it. The line art is drawn from the current location, facing, exits, and room conditions. Try turning at Hub Landing, operating a valve, or visiting a flooded room. Drawing a scene leaves the simulation's random sequence intact.
 
-The copper buttons are actions. Teal buttons are routes and port services. A numbered marker in the picture works like the matching button. Hover over either to highlight the other. The result of your last action appears just above the buttons.
+You choose the party's goals and routes. All five companions act independently of the character sheet you're reading. They choose who acts and how, weighing skills, attributes, strain, injuries and available techniques. At mystery sites they record evidence as they visit rooms S1–S4 on L0. **Solve mystery** uses that evidence to deduce a unique answer. If a clue is missing, the party explains what it still needs.
+
+The copper buttons set goals. Teal buttons choose routes and port services. A numbered marker in the picture works like the matching button. Hover over a route or select it with **Tab** to highlight its passage on the current floor. The result of the last action appears just above the buttons.
+
+Each hub has four two-way doors on its own floor. Keys **5**, **6**, **7** and **8** lead east, south, west and north respectively. Stairs, roads and flights are additional routes. Each built site has two floors of 10, 13 or 16 rooms depending on world scale.
+
+**Map** shows the party in copper, hubs as diamonds and visited rooms as squares. An arrow at each end means the party can go either way. A single arrow marks a one-way shortcut. A cross marks a closed passage. Dashed lines lead to unexplored rooms marked **?**. Only visited floors and rooms can be inspected. Clicking them never moves the party, advances time or rolls for an encounter.
+
+Routes into non-hub rooms show the chance of meeting creatures. On an encounter the map opens and the party handles the first exchange. If a threat remains, choose **Repel threat** to continue or take another route. **Recover** lets the party treat injuries or rest with supplies.
 
 Choose a doorway and the camera takes the shortest turn toward it, then moves down the passage. When you already face the exit, the approach starts immediately. **Esc** finishes the trip early. Travel costs apply once on arrival. Flights, outdoor crossings without a doorway, and the spaceport shortcut remain immediate.
 
@@ -52,13 +60,14 @@ Choose a doorway and the camera takes the shortest turn toward it, then moves do
 | **V**, **←** / **→** | Open View or turn a quarter turn. |
 | **↑** / **↓** | Step the camera within the room. Use an exit to travel. |
 | **Space** or click an unmarked area | Expand the drawing for a clear view without markers. **Esc** returns to the panels. |
-| **M** | Show the survey plan. Click a green room to travel or a preview to turn. Select **SOLIS** in the location trail for orbital routes. |
+| **M** | Return to the party's floor. Click a floor or room to inspect it, or a preview to turn. Select **SOLIS** in the location trail for orbital routes. |
 | **W**, **1–4**, **5–9** and **0** | Show all exits, choose an action, or take one of the first six routes. The top row and numeric keypad with Num Lock on both work. |
 | **Tab** / **Shift+Tab**, **Enter** | Highlight the next or previous choice, then confirm. This reaches every route, including those without a number. While a choice is highlighted, arrows cycle choices and **Esc** clears the highlight. |
-| **1–8** or arrows in a lock | Choose a candidate. **Tab** switches between site and ledger candidates, **Enter** submits, and **Esc** closes the lock. |
+| **E** | Inspect creatures and room conditions. |
 | **H** then **P** | On Homeworld, preview the trip to the spaceport, then travel there. You can also click **Spaceport** and **Travel to spaceport**. |
-| **H**, **F** | Check the hull and launch options or buy fuel at a port. |
-| **F1–F5**, **Ctrl+D** | Focus a party member or drop at a random site. |
+| **H**, **F** | Check the hull and launch options or request fuel at a port. |
+| **F1–F5**, **Ctrl+D** | View a companion's sheet or request a random drop. |
+| **Enter** / **Esc** in a prompt | Confirm or cancel a flight, fuel purchase or random drop. |
 | **F9**, **F11**, **Ctrl +/−** | Switch theme, toggle fullscreen, or adjust interface scale. |
 | **Ctrl+0** | Return to the default text size. |
 | **Wheel**, **PgUp** / **PgDn** | Scroll long tables in the Record and Character pages. |
@@ -96,9 +105,9 @@ Room kind 0 marks a hub. Fresh starts use level 0, room 0 at sites with explicit
 
 Each orbital route lists its fuel cost and duration separately. For example, Homeworld to Silt-Moon costs 12 fuel and takes 2 ticks. A failed launch consumes neither. Local travel uses no fuel.
 
-Refuel at each body's primary hub (site 0, level 0, space 0 in the supplied system). A purchase costs one coin per unit and takes one tick. Each press buys up to 20 units, limited by available coins and tank space.
+Refuel at each body's primary hub (site 0, level 0, space 0 in the supplied system). A purchase costs one coin per unit and takes one tick. Each confirmed purchase buys up to 20 units, limited by available coins and tank space.
 
-When a planet loads, DeepSky indexes its links, mechanisms, and locks by site in memory. Moving between rooms only checks records for the current site. Existing worlds and saves need no conversion for this index.
+The [floor plans](src/ds_routes.c) store room positions as numbers. The verifier and game use the same level seed to place the packed passages, connect all four sides of the hub and add shortcuts. The original room and passage IDs stay intact. When a planet loads, DeepSky indexes its links, mechanisms and locks by site in memory. Moving between rooms only checks records for the current site.
 
 ## Saves
 
@@ -106,7 +115,7 @@ The standalone game creates `%LOCALAPPDATA%\DeepSky v3\journey-<system>-<manifes
 
 Use a separate external directory for each seed and scale. Rebuilding replaces the generated files and leaves the save in place. New saves record the system manifest hash and random generator state. If the save cannot be read or belongs to another world, startup stops to protect it. Restore the matching build or move the save aside to start fresh.
 
-Older saves lack the manifest hash and random state. They can still load with a matching seed and system ID. Keep the original scale. Previously unscoped lock, link, and mechanism records are attributed to Homeworld because their original planet cannot be recovered.
+New saves remember surveyed rooms and the current encounter. Journeys saved before map history was introduced begin their survey at the resumed room. Older saves without a manifest hash and random state can still load with a matching seed and system ID. Keep the original scale. Previously unscoped lock, link, and mechanism records are attributed to Homeworld because their original planet cannot be recovered.
 
 ## Tests
 
@@ -116,4 +125,4 @@ Older saves lack the manifest hash and random state. They can still load with a 
 
 The runner builds an isolated quick world and runs the container, Datalog, VM, and world tests. It checks indexed navigation against a full scan, exercises travel and refueling, and verifies that invalid forge inputs and failed workers stop the build. Offscreen Windows tests check rendering, GDI object counts, and clicks on the view, directions, exits, and fuel controls.
 
-The HUD tests send keyboard messages to a hidden game window, check both number rows and lock selection, and verify turns, skips, and travel costs. The standalone tests open all embedded bodies, save and resume in a disposable profile, and launch a renamed EXE in an otherwise empty folder. They check both window icons and verify that the game leaves no files beside the EXE. The runner removes its temporary outputs on exit.
+The HUD tests send keyboard messages to a hidden game window, check number keys and confirmation prompts, and verify turns, skips, map inspection and travel costs. World tests check all floor templates, hub exits, one-way passages, routes to space, party decisions, deductions, encounters and saved surveys. The standalone tests open all embedded bodies, save and resume in a disposable profile, and launch a renamed EXE in an otherwise empty folder. They check both window icons and verify that the game leaves no files beside the EXE. The runner removes its temporary outputs on exit.

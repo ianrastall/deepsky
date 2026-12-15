@@ -11,6 +11,10 @@ typedef struct {
     bool launch;
 } DsPortRoutes;
 
+/* Shared grid geometry for the passage generator and survey diagram. */
+unsigned ds_floor_plan(const DsLevelRec *level, uint8_t cells[64]);
+DsLinkRec *ds_floor_links(const DsBinFile *bin, uint32_t *count);
+
 /* Callers own out->ticks. UINT32_MAX denotes a disconnected location. */
 bool ds_home_routes(const DsBinFile *bin, const DsBodyManifest *bodies, uint32_t body_count,
                     const DsOrbitalEdge *orbits, uint32_t orbit_count, const DsLinkStateEntry *changes,

@@ -15,7 +15,7 @@ extern "C" {
 #define DS_VM_MAX_LOG        64u
 #define DS_VM_MAX_INV        64u
 #define DS_VM_MAX_LAWS      128u
-#define DS_VM_MAX_VARS     3072u   /* Two entries per lock even at dense scale, plus VM variables */
+#define DS_VM_MAX_VARS     4608u   /* Solve, attempt and evidence records plus VM variables */
 #define DS_VM_MAX_FACTIONS   32u
 #define DS_VM_MAX_LINKS      64u
 #define DS_VM_MAX_MECHS     256u
@@ -175,6 +175,8 @@ void     ds_vm_init(DsVmState *vm, uint64_t rng_seed);
 uint64_t ds_vm_rng_next(DsVmState *vm);
 int32_t  ds_vm_roll_packed_dice(DsVmState *vm, int32_t packed_dice);
 uint32_t ds_vm_actor_materials(const DsVmState *vm, uint8_t actor_idx);
+bool     ds_vm_available(const DsVmState *vm, uint8_t index);
+/* Returns UINT8_MAX if nobody can act. */
 uint8_t  ds_vm_pick_specialist(const DsVmState *vm, uint8_t attr_id, uint8_t skill_id, int8_t *out_assist_edge);
 
 bool     ds_vm_exec(DsVmState *vm, DsExecCtx *ctx, const DsEffectOp *ops, uint32_t op_count);

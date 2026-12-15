@@ -152,6 +152,7 @@ try {
         (Join-Path $SrcDir "ds_hud_win32.c"),
         (Join-Path $SrcDir "ds_wireframe.c"),
         (Join-Path $SrcDir "ds_world.c"),
+        (Join-Path $SrcDir "ds_party.c"),
         (Join-Path $SrcDir "ds_routes.c"),
         (Join-Path $SrcDir "ds_bin.c"),
         (Join-Path $SrcDir "ds_vm.c"),

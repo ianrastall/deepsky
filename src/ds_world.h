@@ -24,6 +24,16 @@ extern "C" {
 #define DS_TAG_DLNK DS_FOURCC('D','L','N','K')
 #define DS_TAG_DRNG DS_FOURCC('D','R','N','G')
 #define DS_TAG_DSYS DS_FOURCC('D','S','Y','S')
+#define DS_TAG_DMAP DS_FOURCC('D','M','A','P')
+#define DS_TAG_DFOE DS_FOURCC('D','F','O','E')
+
+/* The forge currently generates 10 to 16 rooms per level. */
+typedef struct {
+    uint32_t site;
+    uint16_t body, level;
+    uint64_t rooms;
+} DsSurvey;
+_Static_assert(sizeof(DsSurvey) == 16, "Survey format changed");
 
 /* 72-byte aligned save metadata header inside journey.delta (META section) */
 typedef struct {
@@ -33,7 +43,7 @@ typedef struct {
     int16_t      vessel_hull;
     int16_t      vessel_fuel;
     int16_t      vessel_supply;
-    uint8_t      focused_hero;
+    uint8_t      focused_hero; /* Saved character sheet selection only. */
     int8_t       pos_x;
     int8_t       pos_y;
     uint8_t      facing;
@@ -83,7 +93,7 @@ typedef struct {
     const DsSiteRec        *sites;     uint32_t site_count;
     const DsLevelRec       *levels;    uint32_t level_count;
     const DsSpaceRec       *spaces;    uint32_t space_count;
-    const DsLinkRec        *links;     uint32_t link_count;
+    DsLinkRec              *links;     uint32_t link_count;
     const DsSocietyRec     *societies; uint32_t society_count;
     const DsFactionRec     *factions;  uint32_t faction_count;
     const DsMechanismRec   *mechs;     uint32_t mech_count;
@@ -105,6 +115,7 @@ typedef struct {
     uint8_t  way;
     uint8_t  link_kind;
     uint8_t  squares;
+    bool     one_way;
     uint16_t fuel_cost;
     uint16_t travel_ticks;
     uint8_t  state;        /* 0=Open, 1=Locked, 2=Sealed, 3=Hidden */
@@ -127,6 +138,8 @@ typedef struct {
     DsPlanetView  planet;
     DsDatalog     datalog;
     DsVmState     vm;
+    DsSurvey     *surveys;
+    uint32_t      survey_count, survey_capacity;
 
     /* Active resolved hierarchy pointers (rebuilt on every move) */
     const DsDomainRec    *cur_domain;
@@ -165,6 +178,7 @@ void ds_world_close(DsWorld *w);
 int  ds_world_save_delta(DsWorld *w, uint8_t focused_hero, int8_t pos_x, int8_t pos_y, uint8_t facing);
 
 /* Navigation & Live Actions */
+uint64_t ds_world_visited(const DsWorld *w, uint16_t level);
 bool ds_world_enter(DsWorld *w, uint16_t body_id, uint32_t site_id, uint16_t level_id, uint16_t space_id);
 bool ds_world_travel_exit(DsWorld *w, uint32_t exit_idx, char *out_msg, size_t msg_cap);
 bool ds_world_at_port(const DsWorld *w);
@@ -177,6 +191,8 @@ bool ds_world_operate_mech(DsWorld *w, uint8_t hero_idx, char *out_msg, size_t m
 bool ds_world_inspect_space(DsWorld *w, uint8_t hero_idx, char *out_msg, size_t msg_cap);
 
 /* Live Lock & Ledger Queries */
+unsigned ds_world_evidence(const DsWorld *w);
+bool ds_world_deduce(DsWorld *w, char *out_msg, size_t msg_cap);
 bool     ds_world_lock_is_solved(const DsWorld *w, uint32_t lock_id);
 uint32_t ds_world_lock_attempts(const DsWorld *w, uint32_t lock_id);
 bool     ds_world_submit_lock(DsWorld *w, const int32_t *vals, uint8_t val_count,

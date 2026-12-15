@@ -30,14 +30,15 @@ enum DsHitKind {
     DS_HIT_SUB_FILTER,
     DS_HIT_ACTION,
     DS_HIT_EXIT,
-    DS_HIT_LOCK_BLANK,
-    DS_HIT_LOCK_PICK,
-    DS_HIT_LOCK_SUBMIT,
     DS_HIT_SAVE_BTN,
     DS_HIT_RANDOM_BTN,
     DS_HIT_REFUEL,
     DS_HIT_PORT,
     DS_HIT_EXPAND,
+    DS_HIT_MAP_LEVEL,
+    DS_HIT_MAP_ROOM,
+    DS_HIT_CONFIRM,
+    DS_HIT_CANCEL,
     DS_HIT_BEARING
 };
 
@@ -47,16 +48,6 @@ typedef struct {
     uint8_t  param0;
     uint16_t param1;
 } DsHitRect;
-
-typedef struct {
-    bool     active;
-    uint8_t  selected_blank;
-    bool     all_ledger;
-    int32_t  blank_vals[4];
-    char     num_buf[8];
-    uint8_t  num_len;
-    char     status_msg[128];
-} DsLockUi;
 
 typedef struct {
     uint64_t start;
@@ -70,12 +61,16 @@ typedef struct {
 typedef struct {
     DsWorld    world;
 
-    uint8_t    focused_hero;
+    uint8_t    viewed_hero; /* Character sheet only. Never determines who acts. */
     uint8_t    left_tab;
     uint8_t    right_page;
     uint8_t    rail_sec[6];
     uint8_t    sub_filter[6][6];
     uint8_t    zoom_tier;
+    bool       browsing;
+    uint16_t   map_level, map_room;
+    uint8_t    pending, pending_id;
+    char       prompt[160];
 
     int8_t     pos_x, pos_y;
     uint8_t    facing;
@@ -84,7 +79,6 @@ typedef struct {
     uint8_t    focus_kind, focus_param;
     DsWalk     walk;
     int        scroll, scroll_max;
-    DsLockUi   lock_ui;
     char       banner_note[192];
 
     DsHitRect  hits[DS_HUD_MAX_HITS];

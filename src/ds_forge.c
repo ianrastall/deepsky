@@ -681,7 +681,7 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
                                 spc.ch[DS_SPCH_INTEGRITY] = 100u;
                                 VecSpace_push(&spaces, &spc);
 
-                                /* Connect every non-hub room in a guaranteed reachable spanning chain + cross-links */
+                                /* Pack a stable path. ds_floor_links adds seeded loops and shortcuts on mount. */
                                 if (sp_i > 0u) {
                                     DsLinkRec lk;
                                     memset(&lk, 0, sizeof(lk));

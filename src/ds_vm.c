@@ -92,21 +92,28 @@ uint32_t ds_vm_actor_materials(const DsVmState *vm, uint8_t actor_idx) {
     return bits;
 }
 
+bool ds_vm_available(const DsVmState *vm, uint8_t index) {
+    if (index >= vm->actor_count || index >= DS_PARTY_SIZE) return false;
+    const DsActor *a = &vm->actors[index];
+    return a->is_active && !a->is_foe && a->base.hp > 0 && !(a->base.cond_mask & DS_COND_DOWNED);
+}
+
 uint8_t ds_vm_pick_specialist(const DsVmState *vm, uint8_t attr_id,
                               uint8_t skill_id, int8_t *out_assist_edge) {
-    uint8_t best_idx = 0u;
+    uint8_t best_idx = UINT8_MAX;
     int32_t best_score = -999;
     uint8_t qualified = 0u;
     uint8_t limit = (vm->actor_count < DS_PARTY_SIZE) ? vm->actor_count : DS_PARTY_SIZE;
 
     for (uint8_t i = 0; i < limit; ++i) {
         const DsActor *a = &vm->actors[i];
-        if (!a->is_active || a->is_foe || (a->base.cond_mask & DS_COND_DOWNED)) continue;
+        if (!ds_vm_available(vm, i)) continue;
         int32_t attr = (attr_id < DS_ATTR_COUNT) ? (int32_t)a->base.attrs[attr_id] : 0;
         int32_t skil = (skill_id < DS_SKILL_COUNT) ? (int32_t)a->base.skills[skill_id] : 0;
         int32_t sc = attr + skil - (int32_t)a->base.strain;
         if (skil >= 2) ++qualified;
-        if (sc > best_score) {
+        if (best_idx == UINT8_MAX || sc > best_score || (sc == best_score && skill_id < DS_SKILL_COUNT &&
+                               skil > vm->actors[best_idx].base.skills[skill_id])) {
             best_score = sc;
             best_idx = i;
         }

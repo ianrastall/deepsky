@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "ds_world.h"
+#include "ds_party.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,10 +66,18 @@ static void test_vm(void) {
     DsEffectOp link = { DS_OP_SET_LINK_STATE, DS_TGT_SPACE, 0, 1, 0, 0, 0 };
     assert(ds_vm_exec(&w.vm, &ctx, &link, 1));
     assert(ds_world_link_state(&w, &w.planet.links[0]) == 1);
-    /* This passage is the only return from room 1. A cached route must
-     * become unavailable when the VM closes it. */
+    /* Closing one hub passage leaves a detour. Closing all four cuts it off. */
     assert(ds_world_enter(&w, 0, 0, 0, 1));
     ticks = w.vm.world_ticks;
+    assert(ds_world_port_ticks(&w) != UINT32_MAX);
+    for (uint32_t i = 0; i < w.planet.link_count; ++i) {
+        const DsLinkRec *e = &w.planet.links[i];
+        if (!e->from_site && !e->from_level && !e->from_space && !e->to_site && !e->to_level &&
+            e->to_body_id == DS_NONE_U16 && e->to_space > 1) {
+            link.a = (int32_t)i;
+            assert(ds_vm_exec(&w.vm, &ctx, &link, 1));
+        }
+    }
     assert(ds_world_port_ticks(&w) == UINT32_MAX);
     assert(!ds_world_travel_to_port(&w, msg, sizeof(msg)));
     assert(w.vm.world_ticks == ticks && w.cur_space->space_id == 1);
@@ -90,15 +99,73 @@ static void test_lock(void) {
     assert(w.vm.currency[0] == coins + (int32_t)w.cur_lock->reward_value * 85 / 100);
 }
 
+static void test_plans(void) {
+    for (uint16_t n = 10; n <= 16; n += 3) {
+        for (unsigned seed = 0; seed < 8; ++seed) {
+            DsLevelRec floor = {.seed = seed, .space_count = n};
+            uint8_t cells[64];
+            unsigned cols = ds_floor_plan(&floor, cells);
+            assert(cols == (n + 2u) / 3);
+            unsigned occupied = 0, doors = 0, extra = 0;
+            for (unsigned i = 0; i < n; ++i) {
+                assert(cells[i] < cols * 3 && !(occupied & (1u << cells[i])));
+                occupied |= 1u << cells[i];
+                for (unsigned j = i + 1; j < n; ++j) {
+                    int dx = (int)(cells[i] % cols) - (int)(cells[j] % cols);
+                    int dy = (int)(cells[i] / cols) - (int)(cells[j] / cols);
+                    bool adjacent = abs(dx) + abs(dy) == 1;
+                    if (j == i + 1) assert(adjacent);
+                    if (!i && adjacent) ++doors;
+                    if (i && j > i + 1 && adjacent) ++extra;
+                }
+            }
+            assert(doors == 4 && extra);
+        }
+    }
+}
+
+static void test_floor(const DsPlanetView *p, const DsLevelRec *floor) {
+    uint8_t cells[64];
+    unsigned cols = ds_floor_plan(floor, cells);
+    int step[] = {-(int)cols, 1, (int)cols, -1};
+    uint32_t site = floor->site_id;
+    const DsSiteIndex *idx = &p->index[site];
+    unsigned doors = 0, shortcuts = 0;
+    for (uint32_t k = idx->links; k < idx->mechs; ++k) {
+        const DsLinkRec *e = &p->links[p->refs[k]];
+        if (e->from_site != site || e->to_site != site || e->to_body_id != DS_NONE_U16 ||
+            e->from_level != floor->level_id || e->to_level != floor->level_id)
+            continue;
+        assert(e->way < 4 && cells[e->from_space] + step[e->way] == cells[e->to_space]);
+        if (!e->from_space) {
+            assert(e->back_way != 0xff && !(doors & (1u << e->way)));
+            doors |= 1u << e->way;
+        }
+        if (e->back_way != 0xff) {
+            assert(e->back_way == (e->way + 2) % 4);
+            continue;
+        }
+        ++shortcuts;
+        for (unsigned rev = 0; rev < 2; ++rev) {
+            assert(ds_world_enter(&w, p->body_id, site, floor->level_id, rev ? e->to_space : e->from_space));
+            unsigned i = 0;
+            while (i < w.exit_count && w.exits[i].link_id != e->link_id) ++i;
+            assert((i < w.exit_count) == !rev);
+        }
+    }
+    assert(doors == 15 && shortcuts == 1);
+}
+
 /* Compare against the original full scan at hubs, stairs, rooms and minor sites. */
 static void test_index(void) {
     for (uint16_t b = 0; b < 5; ++b) {
         const DsPlanetView *p = &w.planet;
         assert(ds_world_enter(&w, b, 0, 0, 0));
+        for (uint32_t i=0; i<p->level_count; ++i) test_floor(p,&p->levels[i]);
         for (uint32_t s = 0; s < p->site_count; ++s) {
             const DsSiteIndex *idx = &p->index[s];
             assert(idx->links <= idx->mechs && idx->mechs <= idx->locks && idx->locks <= idx[1].links);
-            assert(idx->mechs - idx->links < 40);
+            assert(idx->mechs - idx->links < 64);
             for (uint32_t i = idx->links; i < idx->mechs; ++i) {
                 const DsLinkRec *lk = &p->links[p->refs[i]];
                 assert(lk->from_site == s || (lk->to_body_id == DS_NONE_U16 && lk->to_site == s));
@@ -117,7 +184,9 @@ static void test_index(void) {
                         bool rev = lk->back_way != 0xFF && lk->to_body_id == DS_NONE_U16 &&
                                    lk->to_site == s && lk->to_level == c.level_id && lk->to_space == c.space_id;
                         if (f || rev) {
-                            assert(n < w.exit_count && w.exits[n].link_id == lk->link_id);
+                            unsigned k=0;
+                            while (k<w.exit_count && w.exits[k].link_id!=lk->link_id) ++k;
+                            assert(k<w.exit_count && w.exits[k].way==(f ? lk->way : lk->back_way));
                             ++n;
                         }
                     }
@@ -209,9 +278,12 @@ static void test_routes(void) {
         }
     }
     assert(checked == 8832 && checked == p->routes.reachable);
-    assert(ds_world_enter(&w, 0, 20, 1, 3));
-    /* Three rooms, a stair, nineteen roads and one regional crossing. */
-    uint32_t cost = 3*2 + 3 + 19*4 + 6;
+    assert(ds_world_enter(&w, 0, 20, 1, 0));
+    /* Return through the north passage, a stair, nineteen roads and one regional crossing. */
+    DsExitView north = w.exits[3];
+    assert(north.way==0 && north.to_site==20 && north.to_level==1 && north.to_space);
+    assert(ds_world_travel_exit(&w,3,msg,sizeof(msg)));
+    uint32_t cost = north.squares + 3 + 19*4 + 6;
     assert(ds_world_port_ticks(&w) == cost);
     uint64_t before = w.vm.world_ticks;
     assert(ds_world_travel_to_port(&w,msg,sizeof(msg)));
@@ -324,6 +396,51 @@ static void test_save(void) {
     assert(!ds_world_open(&w, "test world", 7, NULL, NULL, NULL, NULL));
 }
 
+static void test_autonomy(void) {
+    assert(ds_world_enter(&w, 0, 0, 0, 0));
+    assert(w.cur_lock && !ds_world_evidence(&w));
+    uint64_t rng = w.vm.rng_state;
+    int coins = w.vm.currency[0];
+    assert(!ds_party_act(&w, DS_CHALLENGE, msg, sizeof(msg)) && !ds_world_lock_attempts(&w, 0));
+    assert(!ds_party_act(&w, DS_RECOVER, msg, sizeof(msg)) && w.vm.vessel.supply == 16);
+    assert(ds_vm_pick_specialist(&w.vm, DS_ATTR_ACU, DS_SK_MECHANISMS, NULL) == 0);
+    w.vm.actors[0].base.cond_mask |= DS_COND_DOWNED;
+    assert(ds_vm_pick_specialist(&w.vm, DS_ATTR_ACU, DS_SK_MECHANISMS, NULL) != 0);
+    w.vm.actors[0].base.cond_mask = 0;
+    w.vm.actors[0].base.strain = 6;
+    assert(ds_vm_pick_specialist(&w.vm, DS_ATTR_ACU, DS_SK_MECHANISMS, NULL) != 0);
+    w.vm.actors[0].base.strain = 0;
+    for (unsigned i = 0; i < DS_PARTY_SIZE; ++i) w.vm.actors[i].is_active = 0;
+    assert(!ds_party_act(&w, DS_EXPLORE, msg, sizeof(msg)));
+    assert(!ds_party_journey(&w, DS_ROUTE, 0, msg, sizeof(msg)) && w.vm.rng_state == rng);
+    for (unsigned i = 0; i < DS_PARTY_SIZE; ++i) w.vm.actors[i].is_active = 1;
+    for (unsigned room = 1; room <= 4; ++room) {
+        unsigned i = 0;
+        while (i < w.exit_count && w.exits[i].to_space != room) ++i;
+        w.vm.rng_state = 0; /* First roll 35, guaranteed quiet. */
+        assert(ds_party_journey(&w, DS_ROUTE, i, msg, sizeof(msg)));
+        assert(ds_world_evidence(&w) == (1u << room) - 1u);
+        assert(ds_world_visited(&w, 0) == (UINT64_C(2) << room) - 1);
+        assert(!ds_party_threat(&w));
+    }
+    assert(ds_party_act(&w, DS_CHALLENGE, msg, sizeof(msg)) && ds_world_lock_is_solved(&w, 0));
+    assert(strstr(msg, "Tomas") && w.vm.currency[0] == coins + (int)w.cur_lock->reward_value);
+    assert(ds_world_enter(&w, 0, 0, 1, 0));
+    assert(ds_world_visited(&w, 1) == 1 && ds_world_visited(&w, 0) == 31);
+    assert(ds_world_enter(&w, 1, 0, 0, 0));
+    assert(ds_world_visited(&w, 0) == 1 && !ds_world_visited(&w, 1));
+    assert(!ds_world_lock_is_solved(&w, 0) && ds_world_evidence(&w) == 8);
+    assert(ds_encounter_chance(&w, 0) > 0);
+    w.vm.rng_state = 24; /* First roll 8, then two creatures. */
+    assert(ds_party_journey(&w, DS_ROUTE, 0, msg, sizeof(msg)));
+    assert(w.vm.actor_count == DS_PARTY_SIZE + 2 && w.vm.actors[5].is_foe);
+    assert(w.vm.actors[0].base.focus < w.vm.actors[0].base.focus_max);
+    assert(w.vm.actors[4].base.focus == w.vm.actors[4].base.focus_max);
+    w.vm.actors[1].base.hp -= 7;
+    assert(ds_party_act(&w, DS_RECOVER, msg, sizeof(msg)) && strstr(msg, "Field Triage"));
+    assert(w.vm.vessel.supply == 16);
+}
+
 static void test_embedded_world(void) {
     /* Isolate saves even when this test is launched outside the runner. */
     assert(CreateDirectoryW(L"test profile Ω", NULL));
@@ -336,14 +453,20 @@ static void test_embedded_world(void) {
         assert(ds_world_enter(&w, id, 0, 0, 0));
         assert(w.planet.body_id == id && !w.planet.bin.map_handle);
     }
-    assert(ds_world_enter(&w, 1, 0, 0, 2));
+    test_autonomy();
+    uint64_t rng=w.vm.rng_state;
+    int hp=w.vm.actors[5].base.hp;
     assert(ds_world_save_delta(&w, 2, -1, 3, 1) == DS_BIN_OK);
     assert(strstr(w.save_path, "\\DeepSky v3\\journey-007-"));
     ds_world_close(&w);
     uint8_t hero, facing;
     int8_t x, y;
     assert(ds_world_open(&w, NULL, 7, &hero, &x, &y, &facing));
-    assert(w.has_delta_file && w.planet.body_id == 1 && w.cur_space->space_id == 2);
+    assert(w.has_delta_file && w.planet.body_id == 1 && w.cur_space->space_id == 1);
+    assert(w.vm.rng_state==rng && w.vm.actor_count==7 && w.vm.actors[5].base.hp==hp);
+    assert(ds_world_visited(&w,0)==3 && ds_world_evidence(&w)==9);
+    assert(ds_world_enter(&w,0,0,0,0) && ds_world_visited(&w,0)==31 && ds_world_visited(&w,1)==1);
+    assert(ds_world_evidence(&w)==15 && ds_world_lock_is_solved(&w,0));
     assert(hero == 2 && x == -1 && y == 3 && facing == 1);
     ds_world_close(&w);
 }
@@ -351,6 +474,7 @@ static void test_embedded_world(void) {
 int main(void) {
     test_embedded_world();
     test_interlocks();
+    test_plans();
     test_starts();
     test_stranded_routes();
     test_routes();
