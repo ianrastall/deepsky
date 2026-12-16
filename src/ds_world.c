@@ -1578,7 +1578,9 @@ bool ds_world_travel_exit(DsWorld *w, uint32_t exit_idx, char *out_msg, size_t m
         snprintf(out_msg, msg_cap, "Way to %s is locked or sealed.", ev.dest_label);
         return false;
     }
-    uint16_t dst_body = (ev.to_body_id != DS_NONE_U16) ? ev.to_body_id : w->planet.body_id;
+    uint16_t old_body = w->planet.body_id;
+    uint32_t old_site = w->cur_site ? w->cur_site->site_id : 0u;
+    uint16_t dst_body = (ev.to_body_id != DS_NONE_U16) ? ev.to_body_id : old_body;
     if (ev.fuel_cost && w->vm.vessel.fuel < ev.fuel_cost) {
         snprintf(out_msg, msg_cap, "Launch needs %u fuel. Press F to refuel at the port.", ev.fuel_cost);
         return false;
@@ -1589,7 +1591,17 @@ bool ds_world_travel_exit(DsWorld *w, uint32_t exit_idx, char *out_msg, size_t m
     }
     w->vm.vessel.fuel = (int16_t)(w->vm.vessel.fuel - ev.fuel_cost);
     w->vm.world_ticks += ev.travel_ticks;
-    snprintf(out_msg, msg_cap, "Arrived at %s.", w->loc_code);
+    if (dst_body != old_body) {
+        snprintf(out_msg, msg_cap, "Arrived at %s (%s).", w->lex_seg[1], w->lex_seg[5]);
+    } else if (w->cur_level && w->cur_space && w->cur_space->space_id == 0u) {
+        snprintf(out_msg, msg_cap, "Arrived at the hub room (%s) of %s.", w->space_name, w->lex_seg[5]);
+    } else if (w->cur_level && ev.to_site != old_site) {
+        snprintf(out_msg, msg_cap, "Arrived at %s of %s.", w->space_name, w->lex_seg[5]);
+    } else if (w->cur_level) {
+        snprintf(out_msg, msg_cap, "Arrived at %s.", w->space_name);
+    } else {
+        snprintf(out_msg, msg_cap, "Arrived at %s.", w->lex_seg[5]);
+    }
     return true;
 }
 
@@ -1651,7 +1663,8 @@ bool ds_world_random_drop(DsWorld *w, char *out_msg, size_t msg_cap) {
         const DsSiteRec *st = &w->planet.sites[sid];
         if (st->level_count > 0u && st->danger_tier <= 4u) {
             if (!ds_world_enter(w, w->planet.body_id, sid, 0u, 0u)) return false;
-            snprintf(out_msg, msg_cap, "Random drop -> %s (Tier %u).", w->loc_code, st->tech_tier);
+            snprintf(out_msg, msg_cap, "Dropped into the hub room (%s) of %s (Tier %u).",
+                     w->space_name, w->lex_seg[5], st->tech_tier);
             return true;
         }
     }

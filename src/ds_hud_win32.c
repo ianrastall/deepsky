@@ -1590,12 +1590,22 @@ static void welcome(DsHudApp *app) {
         return;
     }
     if (!w->has_delta_file && !ds_world_at_port(w)) {
-        snprintf(app->banner_note, sizeof(app->banner_note),
-                 "The party arrives at %s.", w->lex_seg[5]);
+        if (w->cur_level && w->cur_space && w->cur_space->space_id == 0u) {
+            snprintf(app->banner_note, sizeof(app->banner_note),
+                     "The party arrives at the hub room (%s) of %s.", w->space_name, w->lex_seg[5]);
+        } else {
+            snprintf(app->banner_note, sizeof(app->banner_note),
+                     "The party arrives at %s.", w->lex_seg[5]);
+        }
         return;
     }
-    snprintf(app->banner_note, sizeof(app->banner_note), "The party %s %s.",
-             w->has_delta_file ? "resumes at" : "arrives at", w->space_name);
+    if (w->cur_level && w->cur_space && w->cur_space->space_id == 0u) {
+        snprintf(app->banner_note, sizeof(app->banner_note), "The party %s the hub room (%s) of %s.",
+                 w->has_delta_file ? "resumes at" : "arrives at", w->space_name, w->lex_seg[5]);
+    } else {
+        snprintf(app->banner_note, sizeof(app->banner_note), "The party %s %s.",
+                 w->has_delta_file ? "resumes at" : "arrives at", w->space_name);
+    }
 }
 
 static void load_world_choice(DsHudApp *app) {
