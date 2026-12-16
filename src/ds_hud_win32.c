@@ -2969,20 +2969,133 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
             int hdr_h = sc(g, 20), rh = sc(g, 26);
 
             if (sec == 0u) {
-                static const DsColumn columns[] = {{"Attribute", 56, false}, {"Code", 21, false}, {"Score", 23, true}};
-                draw_text_u8(dc, g->f_table_head, th->ink, cx, cy, rr, cy + hdr_h, DT_LEFT | DT_VCENTER | DT_SINGLELINE, "Attributes");
-                int y = cy + hdr_h + sc(g, 8);
-                table_row(g,cx,y,rr,y+rh,-1,columns,NULL,_countof(columns));
+                DsHeroState hero = shown_hero(app, app->viewed_hero);
+                char xp_str[24];
+                xp_progress(&hero, xp_str, sizeof(xp_str));
+                bool two_col = (rr - cx) >= sc(g, 760);
+                int gutter = sc(g, 20);
+                int col1_r = two_col ? cx + (rr - cx - gutter) / 2 : rr;
+                int col2_l = col1_r + gutter;
+
+                /* Left column: Progression & Vitals + Attributes */
+                int y = cy;
+                draw_text_u8(dc, g->f_table_head, th->ink, cx, y, col1_r, y + hdr_h,
+                             DT_LEFT | DT_VCENTER | DT_SINGLELINE, "PROGRESSION & VITALS");
+                y += hdr_h + sc(g, 6);
+                static const DsColumn kv_cols[] = {{"Stat", 52, false}, {"Value", 48, true}};
+                table_row(g, cx, y, col1_r, y + rh, -1, kv_cols, NULL, _countof(kv_cols));
                 y += rh;
-                int first = y;
-                for (uint32_t k = 0u; k < w->core.attr_count; ++k) {
-                    if (!visible_row(app,(int)k,first,foot_top,rh)) continue;
-                    char score[12];
-                    snprintf(score,sizeof(score),"%u",fh->base.attrs[k]);
-                    const char *cells[] = {ds_bin_str(&w->core.bin,w->core.attrs[k].name,NULL),
-                                           ds_bin_str(&w->core.bin,w->core.attrs[k].abbrev,NULL),score};
-                    table_row(g,cx,y,rr,y+rh,(int)k,columns,cells,_countof(columns));
+                char v_lvl[16], v_hp[20], v_foc[20], v_gs[24], v_tier[24];
+                snprintf(v_lvl, sizeof(v_lvl), "%u", hero.level);
+                snprintf(v_hp, sizeof(v_hp), "%d / %d", hero.hp, hero.hp_max);
+                snprintf(v_foc, sizeof(v_foc), "%d / %d", hero.focus, hero.focus_max);
+                snprintf(v_gs, sizeof(v_gs), "%u / %u", fh->base.guard, fh->base.soak);
+                snprintf(v_tier, sizeof(v_tier), "Tier %u \xC2\xB7 %s", fh->base.tech_fam_tier, band_ch[fh->base.band % 3u]);
+                const char *v_lbls[] = {"Level", "Experience (XP)", "Health (HP)", "Focus", "Guard / Soak", "Tech Tier & Band"};
+                const char *v_vals[] = {v_lvl, xp_str, v_hp, v_foc, v_gs, v_tier};
+                for (unsigned r = 0u; r < _countof(v_lbls) && y + rh <= foot_top; ++r) {
+                    const char *cells[] = {v_lbls[r], v_vals[r]};
+                    table_row(g, cx, y, col1_r, y + rh, (int)r, kv_cols, cells, _countof(kv_cols));
                     y += rh;
+                }
+
+                y += sc(g, 14);
+                if (y + hdr_h + rh * 2 <= foot_top) {
+                    static const DsColumn columns[] = {{"Attribute", 56, false}, {"Code", 21, false}, {"Score", 23, true}};
+                    draw_text_u8(dc, g->f_table_head, th->ink, cx, y, col1_r, y + hdr_h,
+                                 DT_LEFT | DT_VCENTER | DT_SINGLELINE, "ATTRIBUTES");
+                    y += hdr_h + sc(g, 6);
+                    table_row(g, cx, y, col1_r, y + rh, -1, columns, NULL, _countof(columns));
+                    y += rh;
+                    for (uint32_t k = 0u; k < w->core.attr_count && y + rh <= foot_top; ++k) {
+                        char score[12];
+                        snprintf(score, sizeof(score), "%u", fh->base.attrs[k]);
+                        const char *cells[] = {ds_bin_str(&w->core.bin, w->core.attrs[k].name, NULL),
+                                               ds_bin_str(&w->core.bin, w->core.attrs[k].abbrev, NULL), score};
+                        table_row(g, cx, y, col1_r, y + rh, (int)k, columns, cells, _countof(columns));
+                        y += rh;
+                    }
+                }
+
+                /* Right column: Top Skills + Equipped Gear + Known Techniques summary */
+                if (two_col) {
+                    draw_line(dc, col1_r + gutter / 2, cy, col1_r + gutter / 2, foot_top - sc(g, 6), th->border, 1);
+                    int ry = cy;
+                    draw_text_u8(dc, g->f_table_head, th->ink, col2_l, ry, rr, ry + hdr_h,
+                                 DT_LEFT | DT_VCENTER | DT_SINGLELINE, "ACTIVE SKILLS");
+                    ry += hdr_h + sc(g, 6);
+                    static const DsColumn sk_cols[] = {{"Skill", 52, false}, {"Attr.", 18, false},
+                                                       {"Rank", 14, true}, {"Total", 16, true}};
+                    table_row(g, col2_l, ry, rr, ry + rh, -1, sk_cols, NULL, _countof(sk_cols));
+                    ry += rh;
+                    int sk_shown = 0;
+                    for (uint32_t k = 0u; k < w->core.skill_count && sk_shown < 6 && ry + rh <= foot_top; ++k) {
+                        if (hero.level < ds_vm_skill_level(k)) continue;
+                        const DsSkillDef *sd = &w->core.skills[k];
+                        char rank[12], total[12];
+                        snprintf(rank, sizeof(rank), "%u", hero.skills[k]);
+                        snprintf(total, sizeof(total), "+%u", hero.attrs[sd->default_attr] + hero.skills[k]);
+                        const char *cells[] = {ds_bin_str(&w->core.bin, sd->name, NULL),
+                                               ds_bin_str(&w->core.bin, w->core.attrs[sd->default_attr].abbrev, NULL), rank, total};
+                        table_row(g, col2_l, ry, rr, ry + rh, sk_shown++, sk_cols, cells, _countof(sk_cols));
+                        ry += rh;
+                    }
+
+                    ry += sc(g, 14);
+                    if (ry + hdr_h + rh * 2 <= foot_top) {
+                        draw_text_u8(dc, g->f_table_head, th->ink, col2_l, ry, rr, ry + hdr_h,
+                                     DT_LEFT | DT_VCENTER | DT_SINGLELINE, "EQUIPPED GEAR");
+                        ry += hdr_h + sc(g, 6);
+                        static const DsColumn eq_cols[] = {{"Item", 64, false}, {"Tier", 18, true}, {"Load", 18, true}};
+                        table_row(g, col2_l, ry, rr, ry + rh, -1, eq_cols, NULL, _countof(eq_cols));
+                        ry += rh;
+                        int eq_shown = 0;
+                        for (int s = 0; s < 5 && ry + rh <= foot_top; ++s) {
+                            uint16_t id = fh->base.equip_item[s];
+                            if (id == DS_NONE_U16 || id >= w->core.item_count) continue;
+                            const DsItemDef *it = &w->core.items[id];
+                            char tier[12], load[12];
+                            snprintf(tier, sizeof(tier), "%u", it->tech_tier);
+                            snprintf(load, sizeof(load), "%u", it->load_slots);
+                            const char *cells[] = {ds_bin_str(&w->core.bin, it->name, NULL), tier, load};
+                            table_row(g, col2_l, ry, rr, ry + rh, eq_shown++, eq_cols, cells, _countof(eq_cols));
+                            ry += rh;
+                        }
+                        if (!eq_shown && ry + rh <= foot_top) {
+                            draw_text_u8(dc, g->f_body, th->muted, col2_l + sc(g, 8), ry, rr, ry + rh,
+                                         DT_SINGLELINE | DT_VCENTER, "No gear equipped.");
+                            ry += rh;
+                        }
+                    }
+
+                    ry += sc(g, 14);
+                    if (ry + hdr_h + rh * 2 <= foot_top) {
+                        unsigned tech_total = 0u, tech_ready = 0u;
+                        for (uint32_t i = 0u; i < w->core.tech_count; ++i) {
+                            if ((fh->base.tech_bits[i / 32u] & (1u << (i % 32u))) == 0u) continue;
+                            ++tech_total;
+                            if (hero.level >= w->core.techs[i].tier) ++tech_ready;
+                        }
+                        char thdr[64];
+                        snprintf(thdr, sizeof(thdr), "TECHNIQUES (%u READY / %u KNOWN)", tech_ready, tech_total);
+                        draw_text_u8(dc, g->f_table_head, th->ink, col2_l, ry, rr, ry + hdr_h,
+                                     DT_LEFT | DT_VCENTER | DT_SINGLELINE, thdr);
+                        ry += hdr_h + sc(g, 6);
+                        static const DsColumn tc_cols[] = {{"Technique", 42, false}, {"Focus", 16, true}, {"Effect", 42, false}};
+                        table_row(g, col2_l, ry, rr, ry + rh, -1, tc_cols, NULL, _countof(tc_cols));
+                        ry += rh;
+                        int tc_shown = 0;
+                        for (uint32_t i = 0u; i < w->core.tech_count && tc_shown < 5 && ry + rh <= foot_top; ++i) {
+                            if ((fh->base.tech_bits[i / 32u] & (1u << (i % 32u))) == 0u) continue;
+                            const DsTechniqueDef *td = &w->core.techs[i];
+                            char foc[12];
+                            snprintf(foc, sizeof(foc), "%u", td->focus_cost);
+                            const char *cells[] = {ds_bin_str(&w->core.bin, td->name, NULL), foc,
+                                                   hero.level < td->tier ? "Locked" : ds_bin_str(&w->core.bin, td->summary, NULL)};
+                            table_row(g, col2_l, ry, rr, ry + rh, tc_shown++, tc_cols, cells, _countof(tc_cols));
+                            ry += rh;
+                        }
+                    }
                 }
             } else if (sec == 1u) {
                 static const DsColumn columns[] = {{"Skill", 46, false}, {"Attr.", 18, false},
@@ -3089,17 +3202,18 @@ static void paint_hud(DsHudApp *app, const DsGfx *g, int W, int H) {
                 }
             }
 
-            static const DsColumn status[] = {{"Level", 16, true}, {"HP", 22, true}, {"Focus", 21, true},
-                                              {"Guard", 16, true}, {"Soak", 14, true}, {"Tier", 11, true}};
-            char values[6][20];
+            static const DsColumn status[] = {{"Level", 12, true}, {"XP", 16, true}, {"HP", 18, true}, {"Focus", 17, true},
+                                              {"Guard", 14, true}, {"Soak", 12, true}, {"Tier", 11, true}};
+            char values[7][24];
             DsHeroState hero=shown_hero(app,app->viewed_hero);
             snprintf(values[0],sizeof(values[0]),"%u",hero.level);
-            snprintf(values[1],sizeof(values[1]),"%d/%d",hero.hp,hero.hp_max);
-            snprintf(values[2],sizeof(values[2]),"%d/%d",hero.focus,hero.focus_max);
-            snprintf(values[3],sizeof(values[3]),"%u",fh->base.guard);
-            snprintf(values[4],sizeof(values[4]),"%u",fh->base.soak);
-            snprintf(values[5],sizeof(values[5]),"%u",fh->base.tech_fam_tier);
-            const char *cells[] = {values[0],values[1],values[2],values[3],values[4],values[5]};
+            xp_progress(&hero,values[1],sizeof(values[1]));
+            snprintf(values[2],sizeof(values[2]),"%d/%d",hero.hp,hero.hp_max);
+            snprintf(values[3],sizeof(values[3]),"%d/%d",hero.focus,hero.focus_max);
+            snprintf(values[4],sizeof(values[4]),"%u",fh->base.guard);
+            snprintf(values[5],sizeof(values[5]),"%u",fh->base.soak);
+            snprintf(values[6],sizeof(values[6]),"%u",fh->base.tech_fam_tier);
+            const char *cells[] = {values[0],values[1],values[2],values[3],values[4],values[5],values[6]};
             table_row(g,cx,foot_top,rr,foot_top+rh,-1,status,NULL,_countof(status));
             table_row(g,cx,foot_top+rh,rr,foot_top+2*rh,0,status,cells,_countof(status));
         } else if (app->right_page == DS_RPAGE_RECORD) {
