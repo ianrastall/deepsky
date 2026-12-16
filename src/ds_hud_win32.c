@@ -1585,8 +1585,8 @@ static void welcome(DsHudApp *app) {
     const DsWorld *w = &app->world;
     DsDispatch lead;
     if (!w->has_delta_file && ds_world_dispatch(w,&lead) && lead.state == DS_DISPATCH_OPEN) {
-        snprintf(app->banner_note,sizeof(app->banner_note),"A notice at %s asks for help with %s.",
-                 w->lex_seg[5],lead.title);
+        snprintf(app->banner_note,sizeof(app->banner_note),"A notice on the hub board asks for help with %s.",
+                 lead.title);
         return;
     }
     if (!w->has_delta_file && !ds_world_at_port(w)) {
@@ -1942,28 +1942,85 @@ static int combat_banner(DsHudApp *app, const DsGfx *g, int left, int top, int r
 }
 
 static int dispatch_banner(DsHudApp *app, const DsGfx *g, int left, int top, int right) {
+    const DsWorld *w = &app->world;
     DsDispatch lead;
-    bool has_lead = ds_world_dispatch(&app->world, &lead);
+    bool has_lead = ds_world_dispatch(w, &lead);
     bool on_dispatch = app->book_side == DS_BOOK_ACTION &&
                        (app->left_tab == DS_LTAB_DISPATCH || app->left_tab == DS_LTAB_VIEW);
-    int bottom = top + sc(g, 33), pad = sc(g, 10), end = right - pad;
-    draw_rect(g->dc, left, top, right, bottom, g->th->ribbon);
-    draw_frame(g->dc, left, top, right, bottom, g->th->border, 1);
-    if (has_lead && !on_dispatch) {
-        const char *label = lead.state == DS_DISPATCH_FOUND ? "Dispatch in hand [J]" :
-                            lead.state == DS_DISPATCH_OPEN ? "Follow the dispatch [J]" : "Dispatch outcome [J]";
-        int inset = sc(g, 3);
-        int x = right - measure_text_w(g->dc, g->f_caps, label) - 2 * pad - inset;
-        bool hot = is_hot(app, DS_HIT_DISPATCH, 0);
-        draw_rect(g->dc, x, top + inset, right - inset, bottom - inset, hot ? g->th->accent : g->th->tab_act);
+    int bottom = top + sc(g, 35), pad = sc(g, 10), end = right - pad;
+
+    /* Detect important room features so the player cannot run past them unnoticed */
+    const char *alert_badge = NULL;
+    const char *alert_text = NULL;
+    const char *btn_label = NULL;
+    uint8_t btn_hit = DS_HIT_NONE, btn_param = 0;
+
+    unsigned room = w->cur_space ? w->cur_space->space_id : 0u;
+    bool in_locker = false;
+    if (has_lead) {
+        for (unsigned i = 0u; i < 4u; ++i) in_locker |= (room == lead.rooms[i]);
+    }
+    bool unsolved_gate = w->cur_lock && w->cur_space &&
+                         w->cur_lock->level_id == w->cur_space->level_id &&
+                         w->cur_lock->space_id == room &&
+                         !ds_world_lock_is_solved(w, w->cur_lock->lock_id);
+
+    if (app->book_side == DS_BOOK_ACTION && app->left_tab == DS_LTAB_VIEW && has_lead && lead.state == DS_DISPATCH_FOUND && room == 0u) {
+        alert_badge = "DECISION READY";
+        alert_text = "Original recovered \xE2\x80\x94 publish [Y] or sell [U] at the hub.";
+        btn_label = "Decide [J]"; btn_hit = DS_HIT_DISPATCH; btn_param = 0;
+    } else if (app->book_side == DS_BOOK_ACTION && app->left_tab == DS_LTAB_VIEW && has_lead && lead.state == DS_DISPATCH_OPEN && lead.seal_read && lead.thread_read && in_locker) {
+        alert_badge = "LOCKER READY";
+        alert_text = "Both clues match \xE2\x80\x94 check this locker to recover the original.";
+        btn_label = "Check locker [Y]"; btn_hit = DS_HIT_DISPATCH_ACTION; btn_param = DS_DISPATCH_SEARCH;
+    } else if (app->book_side == DS_BOOK_ACTION && app->left_tab == DS_LTAB_VIEW && unsolved_gate) {
+        alert_badge = "MYSTERY GATE";
+        alert_text = "A sealed mystery gate stands in this room.";
+        btn_label = "Inspect [1]"; btn_hit = DS_HIT_ACTION; btn_param = 0;
+    } else if (app->book_side == DS_BOOK_ACTION && app->left_tab == DS_LTAB_VIEW && w->cur_mech) {
+        alert_badge = "MECHANISM";
+        alert_text = "A bulkhead mechanism can be inspected or operated here.";
+        btn_label = "Inspect [1]"; btn_hit = DS_HIT_ACTION; btn_param = 0;
+    } else if (app->book_side == DS_BOOK_ACTION && app->left_tab == DS_LTAB_VIEW && w->clue_prose[0]) {
+        alert_badge = "CLUE HERE";
+        alert_text = "There is a clue to examine in this room.";
+        btn_label = "Read clue [S]"; btn_hit = DS_HIT_ROOM_NOTES; btn_param = 1;
+    } else if (has_lead && !on_dispatch) {
+        btn_label = lead.state == DS_DISPATCH_FOUND ? "Dispatch in hand [J]" :
+                    lead.state == DS_DISPATCH_OPEN ? "Follow the dispatch [J]" : "Dispatch outcome [J]";
+        btn_hit = DS_HIT_DISPATCH; btn_param = 0;
+    }
+
+    bool is_alert = (alert_badge != NULL);
+    draw_rect(g->dc, left, top, right, bottom, is_alert ? g->th->callout : g->th->ribbon);
+    draw_frame(g->dc, left, top, right, bottom, is_alert ? g->th->accent : g->th->border, is_alert ? 2 : 1);
+
+    if (btn_label && btn_hit != DS_HIT_NONE) {
+        int inset = sc(g, 4);
+        int x = right - measure_text_w(g->dc, g->f_caps, btn_label) - 2 * pad - inset;
+        bool hot = is_hot(app, btn_hit, btn_param);
+        draw_rect(g->dc, x, top + inset, right - inset, bottom - inset,
+                  (hot || is_alert) ? g->th->accent : g->th->tab_act);
         draw_frame(g->dc, x, top + inset, right - inset, bottom - inset, g->th->accent, 1);
-        draw_text_u8(g->dc, g->f_caps, hot ? g->th->bg : g->th->accent, x + pad, top + inset, right - inset - pad,
-                     bottom - inset, DT_SINGLELINE | DT_CENTER | DT_VCENTER, label);
-        add_hit(app, x, top + inset, right - inset, bottom - inset, DS_HIT_DISPATCH, 0, 0);
+        draw_text_u8(g->dc, g->f_caps, (hot || is_alert) ? g->th->bg : g->th->accent,
+                     x + pad, top + inset, right - inset - pad, bottom - inset,
+                     DT_SINGLELINE | DT_CENTER | DT_VCENTER, btn_label);
+        add_hit(app, x, top + inset, right - inset, bottom - inset, btn_hit, btn_param, 0);
         end = x - pad;
     }
-    const char *note = app->banner_note[0] ? app->banner_note : app->world.space_name;
-    draw_text_u8(g->dc, g->f_body_bold, g->th->ink, left + pad, top, end, bottom,
+
+    int text_left = left + pad;
+    if (is_alert) {
+        int inset = sc(g, 4);
+        int bw = measure_text_w(g->dc, g->f_caps, alert_badge) + sc(g, 16);
+        draw_rect(g->dc, left + inset, top + inset, left + inset + bw, bottom - inset, g->th->accent);
+        draw_text_u8(g->dc, g->f_caps, g->th->bg, left + inset, top + inset, left + inset + bw, bottom - inset,
+                     DT_SINGLELINE | DT_CENTER | DT_VCENTER, alert_badge);
+        text_left = left + inset + bw + pad;
+    }
+
+    const char *note = is_alert ? alert_text : (app->banner_note[0] ? app->banner_note : w->space_name);
+    draw_text_u8(g->dc, g->f_body_bold, g->th->ink, text_left, top, end, bottom,
                  DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS, note);
     return bottom + sc(g, 6);
 }
@@ -2606,6 +2663,38 @@ static void draw_home_exits_strip(DsHudApp *app, const DsGfx *g, const DsNextSte
     }
 }
 
+static void draw_home_actions_strip(DsHudApp *app, const DsGfx *g, int left, int top, int right, int bottom) {
+    const DsTheme *th = g->th;
+    HDC dc = g->dc;
+    draw_line(dc, left, top, right, top, th->border, 1);
+    int hdr_t = top + sc(g, 5), hdr_h = sc(g, 18);
+    draw_text_u8(dc, g->f_caps, th->muted, left, hdr_t, right - sc(g, 84), hdr_t + hdr_h,
+                 DT_SINGLELINE | DT_VCENTER, "ACTIONS");
+    draw_home_link(app, g, right, hdr_t, hdr_t + hdr_h, "Full [1-4] \xE2\x80\xBA", DS_HIT_LEFT_TAB, DS_LTAB_GOALS);
+
+    int y = hdr_t + hdr_h + sc(g, 4);
+    int avail_h = bottom - y;
+    if (avail_h < sc(g, 24)) return;
+    int gap = sc(g, 5);
+    int row_h = (avail_h - gap) / 2;
+    int cell_w = (right - left - gap) / 2;
+    COLORREF act_col = choice_color(g, DS_HIT_ACTION);
+    for (uint8_t i = 0; i < DS_GOAL_COUNT && i < 4u; ++i) {
+        int cx = left + (int)(i % 2u) * (cell_w + gap);
+        int cy = y + (int)(i / 2u) * (row_h + gap);
+        int cr = cx + cell_w, cb = cy + row_h;
+        bool hot = is_hot(app, DS_HIT_ACTION, i);
+        char note[96], chip[96];
+        const char *label = ds_party_preview(&app->world, i, note, sizeof(note));
+        snprintf(chip, sizeof(chip), "%u \xC2\xB7 %s", (unsigned)i + 1u, label);
+        draw_rect(dc, cx, cy, cr, cb, hot ? act_col : th->bg_alt);
+        draw_frame(dc, cx, cy, cr, cb, hot ? act_col : th->border, hot ? 2 : 1);
+        draw_text_u8(dc, g->f_keys, hot ? th->bg_alt : th->ink, cx + sc(g, 6), cy, cr - sc(g, 6), cb,
+                     DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS, chip);
+        add_hit(app, cx, cy, cr, cb, DS_HIT_ACTION, i, 0);
+    }
+}
+
 static void draw_room_page(DsHudApp *app, const DsGfx *g, int left, int top, int right, int bottom) {
     const DsWorld *w = &app->world;
     const DsTheme *th = g->th;
@@ -2635,16 +2724,18 @@ static void draw_room_page(DsHudApp *app, const DsGfx *g, int left, int top, int
         int exits_t = top + view_h + sc(g, 10);
         draw_home_exits_strip(app, g, has_next ? &next_step : NULL, left, exits_t, col1_r, bottom);
 
-        /* Right column: room feature actions + dispatch/site brief + mini floor survey + Next Focus */
+        /* Right column: room feature actions + dispatch/site brief + mini floor survey + Actions [1-4] + Next Focus */
         int next_h   = has_next ? sc(g, 50) : 0;
+        int act_h    = sc(g, 88);
         int plot_top = draw_room_features(app, g, col2_l, top, right);
         int next_top = bottom - next_h;
-        int plot_max = plot_top + (next_top - plot_top) * 58 / 100;
+        int act_top  = next_top - act_h - sc(g, 6);
+        int plot_max = plot_top + (act_top - plot_top) * 58 / 100;
         int plot_end = draw_home_plot_panel(app, g, col2_l, plot_top, right, plot_max);
 
         int map_t = plot_end + sc(g, 10);
-        int map_b = next_top - sc(g, 8);
-        if (map_b - map_t >= sc(g, 90)) {
+        int map_b = act_top - sc(g, 8);
+        if (map_b - map_t >= sc(g, 80)) {
             draw_line(dc, col2_l, map_t, right, map_t, th->border, 1);
             int mhdr_t = map_t + sc(g, 6);
             int mhdr_h = sc(g, 20);
@@ -2655,6 +2746,8 @@ static void draw_room_page(DsHudApp *app, const DsGfx *g, int left, int top, int
             draw_mini_floor_survey(app, g, col2_l, mhdr_t + mhdr_h + sc(g, 4), right, map_b,
                                    has_next ? next_step.target_room : UINT16_MAX);
         }
+
+        draw_home_actions_strip(app, g, col2_l, act_top, right, next_top - sc(g, 4));
 
         if (has_next) {
             draw_home_next_strip(app, g, &next_step, col2_l, next_top, right, bottom);
