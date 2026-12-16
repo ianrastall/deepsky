@@ -2,6 +2,8 @@
 /bin/
 /bin-*/
 /build/
+/dist/
+*.zip
 *.obj
 *.exe
 *.pdb

@@ -1,4 +1,4 @@
-/* ds_world.h — DeepSky v3 Live World Session, Planet Swapper & journey.delta (C17, Win11 x64) */
+/* ds_world.h — DeepSky v3 Live World Session, External Modules & journey.delta (C17, Win11 x64) */
 #ifndef DS_WORLD_H
 #define DS_WORLD_H
 
@@ -16,6 +16,7 @@ extern "C" {
 #define DS_WORLD_MAX_DSPACES  256u
 #define DS_WORLD_MAX_DTERMS   512u
 #define DS_WORLD_MAX_CANDS     32u
+#define DS_MAX_MODULES         32u
 
 /* Additional delta section tags for journey.delta */
 #define DS_TAG_META DS_FOURCC('M','E','T','A')
@@ -26,8 +27,20 @@ extern "C" {
 #define DS_TAG_DSYS DS_FOURCC('D','S','Y','S')
 #define DS_TAG_DMAP DS_FOURCC('D','M','A','P')
 #define DS_TAG_DFOE DS_FOURCC('D','F','O','E')
-#define DS_TAG_DCX DS_FOURCC('D','C','X','P')
+#define DS_TAG_DCX  DS_FOURCC('D','C','X','P')
 #define DS_TAG_DDSP DS_FOURCC('D','D','S','P')
+
+/* Discovered external solar-system module on disk */
+typedef struct {
+    uint16_t system_id;
+    uint16_t body_count;
+    uint64_t world_seed;
+    uint64_t content_hash;
+    uint64_t total_bytes;
+    char     name[48];
+    char     dir[320];
+    bool     has_save;
+} DsModuleInfo;
 
 /* The forge currently generates 10 to 16 rooms per level. */
 typedef struct {
@@ -47,15 +60,39 @@ typedef struct {
 } DsDispatchRecord;
 _Static_assert(sizeof(DsDispatchRecord) == 16, "Dispatch save format changed");
 
+#define DS_VOID_BEARINGS_GOAL 9u
+
 typedef struct {
     const char *title, *request, *seal_source, *thread_source, *published, *sold;
     const char *contact, *testimony; /* The enclosed note becomes readable when the original is recovered. */
+    const char *situation;
+    const char *first_note;
+    const char *second_note;
+    const char *decision;
+    const char *bearing_note;
     uint16_t rooms[4];
     uint8_t label[4], seal_room, thread_room, target;
     bool seal_read, thread_read;
     enum DsDispatchState state;
     unsigned bounty, sale;
 } DsDispatch;
+
+enum DsNextKind {
+    DS_NEXT_NONE = 0,
+    DS_NEXT_COMBAT,
+    DS_NEXT_DISPATCH_ACT,
+    DS_NEXT_EXIT,
+    DS_NEXT_REFUEL,
+    DS_NEXT_WORLDS
+};
+
+typedef struct {
+    uint8_t  kind;
+    uint8_t  param0;      /* exit_idx for DS_NEXT_EXIT, DsDispatchAction for DS_NEXT_DISPATCH_ACT */
+    uint16_t target_room; /* 0..63 on current floor, or UINT16_MAX if off-floor */
+    char     label[72];
+    char     detail[160];
+} DsNextStep;
 
 /* 72-byte aligned save metadata header inside journey.delta (META section) */
 typedef struct {
@@ -93,17 +130,14 @@ typedef struct {
     const DsOrbitalEdge  *orbits;      uint32_t orbit_count;
 } DsSystemView;
 
-/* Three contiguous ranges in refs per site. The following site's links offset
- * marks the end of this site's locks. Offsets never enter a world file. */
-typedef struct {
-    uint32_t links, mechs, locks;
-} DsSiteIndex;
-
-/* Mounted planet-<id>.bin views */
+/* Mounted planet-<id>.bin views (zero-copy MapViewOfFile when offline-indexed) */
 typedef struct {
     DsBinFile               bin;
-    DsSiteIndex            *index;
-    uint32_t               *refs;
+    const DsSiteIndex      *index;
+    const uint32_t         *refs;
+    DsSiteIndex            *owned_index;
+    uint32_t               *owned_refs;
+    DsLinkRec              *owned_links;
     DsPortRoutes            routes;
     uint32_t                route_revision;
     bool                    loaded;
@@ -115,7 +149,7 @@ typedef struct {
     const DsSiteRec        *sites;     uint32_t site_count;
     const DsLevelRec       *levels;    uint32_t level_count;
     const DsSpaceRec       *spaces;    uint32_t space_count;
-    DsLinkRec              *links;     uint32_t link_count;
+    const DsLinkRec        *links;     uint32_t link_count;
     const DsSocietyRec     *societies; uint32_t society_count;
     const DsFactionRec     *factions;  uint32_t faction_count;
     const DsMechanismRec   *mechs;     uint32_t mech_count;
@@ -147,11 +181,11 @@ typedef struct {
 
 /* Complete live campaign session */
 typedef struct {
-    char          sys_dir[260];
+    char          sys_dir[320];
+    char          module_name[48];
     char          save_path[1024];
-    bool          embedded;
+    bool          use_local_save;
     uint16_t      system_id;
-    uint16_t      embedded_body_resource;
     bool          has_delta_file;
     uint64_t      last_save_hash;
     char          last_err[640];
@@ -165,6 +199,7 @@ typedef struct {
     uint32_t      survey_count, survey_capacity;
     DsDispatchRecord *dispatches;
     uint32_t      dispatch_count, dispatch_capacity;
+    uint32_t      void_bearings;
     uint32_t      combat_work[DS_PARTY_SIZE];
 
     /* Active resolved hierarchy pointers (rebuilt on every move) */
@@ -180,9 +215,11 @@ typedef struct {
     const DsLockQueryRec *cur_lock;    /* Site's lock query if HasMystery, or NULL */
     DsSpaceRec            synth_space; /* Backing storage when site->level_count == 0 */
 
-    /* Cached display strings for active 9-tier lexical coordinate */
-    char          lex_seg[7][48];      /* System, Body, Domain, Zone, Region, Site, Level */
-    char          space_name[64];
+    /* Cached display strings for active S#P#Z#C#D#F#R# coordinate */
+    char          lex_seg[7][48];      /* S#, P#, Z#, C#, D#, Z#C#D#, F# (or Z#C# on surface) */
+    char          top_code[32];        /* S# / P# */
+    char          space_name[64];      /* F# / R# inside a dungeon, or D# on an unbuilt surface site */
+    char          loc_code[64];        /* S#P#Z#C#D#F#R# (or S#P#Z#C#D# on surface) */
     char          full_coord[448];
     char          clue_prose[256];
 
@@ -197,11 +234,14 @@ typedef struct {
     uint32_t      dterm_count;
 } DsWorld;
 
-/* NULL sys_dir selects the EXE resources and the user's local save folder. */
-const uint16_t *ds_world_catalog(unsigned *count);
+/* External solar-system module discovery & session openers */
+unsigned ds_world_scan_modules(DsModuleInfo *out, unsigned max_out);
+bool ds_world_open_module(DsWorld *w, const char *mod_dir, uint16_t system_id, const char *mod_name,
+                          uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing);
+/* NULL sys_dir locates system_id inside installed modules\ and stores saves in LocalAppData. */
 bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
                    uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing);
-/* Resume the latest matching save or start in any embedded system. */
+/* Resume the latest saved installed module, or start fresh in any installed module. */
 bool ds_world_open_default(DsWorld *w, uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y,
                            uint8_t *out_facing);
 void ds_world_close(DsWorld *w);
@@ -215,6 +255,7 @@ const char *ds_dispatch_seal(unsigned label);
 const char *ds_dispatch_thread(unsigned label);
 bool ds_world_dispatch_act(DsWorld *w, enum DsDispatchAction action, char *report, size_t cap);
 bool ds_world_dispatch_published(const DsWorld *w, uint32_t site, uint16_t level);
+bool ds_world_next_step(const DsWorld *w, DsNextStep *out);
 bool ds_world_enter(DsWorld *w, uint16_t body_id, uint32_t site_id, uint16_t level_id, uint16_t space_id);
 bool ds_world_travel_exit(DsWorld *w, uint32_t exit_idx, char *out_msg, size_t msg_cap);
 bool ds_world_at_port(const DsWorld *w);
@@ -235,6 +276,15 @@ bool     ds_world_submit_lock(DsWorld *w, const int32_t *vals, uint8_t val_count
                               char *out_msg, size_t msg_cap);
 uint32_t ds_world_collect_candidates(const DsWorld *w, uint8_t term_kind, bool all_ledger,
                                      uint32_t *out_term_ids, uint32_t max_out);
+
+/* Hierarchical Locational Codes (S#P#Z#C#D#F#R#, uppercase, no hyphens, 1-based display) */
+bool ds_world_site_zcd(const DsPlanetView *p, uint32_t site_id,
+                       uint32_t *out_z, uint32_t *out_c, uint32_t *out_d);
+void ds_world_format_code(const DsWorld *w, uint16_t body_id, uint32_t site_id,
+                          uint16_t level_id, uint16_t space_id, bool has_level,
+                          char *buf, size_t cap);
+void ds_world_site_code(const DsWorld *w, uint32_t site_id, char *buf, size_t cap);
+bool ds_world_parse_code(const DsWorld *w, const char *code, DsWorldCoord *out);
 
 /* Naming & Delta Lookup Helpers */
 const char *ds_world_term_name(const DsWorld *w, uint32_t term_id);

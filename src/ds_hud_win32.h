@@ -53,7 +53,13 @@ enum DsHitKind {
     DS_HIT_COMBAT_POLICY,
     DS_HIT_DISPATCH,
     DS_HIT_DISPATCH_ACTION,
-    DS_HIT_ROOM_NOTES
+    DS_HIT_ROOM_NOTES,
+    DS_HIT_MAST_WORLDS,
+    DS_HIT_MAST_THEME,
+    DS_HIT_MAST_SETTINGS,
+    DS_HIT_SIDE_ACTION,
+    DS_HIT_SIDE_ARCHIVE,
+    DS_HIT_NEXT_STEP
 };
 
 typedef struct {
@@ -75,7 +81,9 @@ typedef struct {
 } DsWalk;
 
 typedef struct {
-    DsWorld    world;
+    DsWorld      world;
+    DsModuleInfo modules[DS_MAX_MODULES];
+    unsigned     module_count;
 
     uint8_t    viewed_hero; /* Character sheet only. Never determines who acts. */
     uint8_t    left_tab;
@@ -99,6 +107,7 @@ typedef struct {
     uint8_t    facing;
     uint8_t    hall_exit, hall_step; /* A nonzero step is an in-progress hallway crossing. */
     bool       expanded;
+    bool       toggle_theme;
     uint8_t    hover_kind;
     uint32_t   hover_param;
     uint8_t    focus_kind, focus_param;

@@ -1,7 +1,7 @@
 /* ds_bin.h — DeepSky v3 Binary Container I/O (C17, Win11 x64)
  *
  * Reads and writes 64-byte-aligned DSKY containers (core.bin, system-*.bin,
- * planet-*.bin, journey.delta) via Win32 MapViewOfFile with XXH64 verification.
+ * planet-*.bin, journey.delta) via Win32 MapViewOfFile with optional XXH64 verification.
  */
 #ifndef DS_BIN_H
 #define DS_BIN_H
@@ -78,7 +78,7 @@ typedef struct {
 } DsBinFile;
 
 int         ds_bin_open(DsBinFile *bin, const char *path_utf8);
-int         ds_bin_open_resource(DsBinFile *bin, uint16_t id);
+int         ds_bin_open_fast(DsBinFile *bin, const char *path_utf8);
 void        ds_bin_close(DsBinFile *bin);
 bool        ds_bin_matches_planet(const DsBinFile *bin, uint64_t seed, uint16_t system_id, uint16_t body_id);
 const void *ds_bin_section(const DsBinFile *bin, uint32_t tag,

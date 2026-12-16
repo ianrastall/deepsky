@@ -53,8 +53,8 @@ int main(void) {
     DWORD n=GetFullPathNameW(L"isolated profile",MAX_PATH,profile,NULL);
     if (!n || n>=MAX_PATH || !CreateDirectoryW(profile,NULL) ||
         !SetEnvironmentVariableW(L"LOCALAPPDATA",profile)) return 1;
-    wchar_t alternate[]=L"\"Renamed game.exe\" --world 3";
+    wchar_t alternate[]=L"\"Renamed game.exe\" --world 8";
     if (run_portable(NULL) || run_portable(alternate)) return 1;
-    puts("Portable EXE, embedded alternate world, and window icons passed.");
+    puts("Portable EXE, external alternate module, and window icons passed.");
     return 0;
 }

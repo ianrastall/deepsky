@@ -12,7 +12,7 @@
 #include <string.h>
 
 /* =========================================================================
- * Deterministic Procedural Naming (for StrRef.len == 0 Records)
+ * Hierarchical Locational Codes (S#P#Z#C#D#F#R#)
  * ========================================================================= */
 
 static inline uint64_t wmix64(uint64_t x) {
@@ -22,46 +22,245 @@ static inline uint64_t wmix64(uint64_t x) {
     return x ^ (x >> 31);
 }
 
-static const char *g_space_prefix[12] = {
-    "Iron", "Salt", "Timber", "Bronze", "Tallow", "Chalk",
-    "Brine", "Copper", "Slate", "Pitch", "Chain", "Lantern"
-};
-static const char *g_space_kind_noun[8] = {
-    "Landing", "Archive", "Vault", "Lockhouse", "Valve Room", "Exchange", "Quay", "Watchpost"
-};
+static uint32_t planet_region_first_site(const DsPlanetView *p, uint32_t region) {
+    uint32_t lo = 0u, hi = p->site_count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (p->sites[mid].region_id < region) lo = mid + 1u;
+        else hi = mid;
+    }
+    return lo;
+}
+
+bool ds_world_site_zcd(const DsPlanetView *p, uint32_t site_id,
+                       uint32_t *out_z, uint32_t *out_c, uint32_t *out_d) {
+    if (!p || !p->loaded || site_id >= p->site_count) return false;
+    uint32_t reg_id = p->sites[site_id].region_id;
+    if (reg_id >= p->region_count) return false;
+    uint32_t zone_id = p->regions[reg_id].zone_id;
+    if (zone_id >= p->zone_count) return false;
+    const DsZoneRec *zn = &p->zones[zone_id];
+    if (reg_id < zn->first_region || reg_id - zn->first_region >= zn->region_count) return false;
+    uint32_t first_site = planet_region_first_site(p, reg_id);
+    if (site_id < first_site) return false;
+    if (out_z) *out_z = zone_id + 1u;
+    if (out_c) *out_c = (reg_id - zn->first_region) + 1u;
+    if (out_d) *out_d = (site_id - first_site) + 1u;
+    return true;
+}
 
 void ds_world_site_label(const DsWorld *w, uint32_t site_id, char *buf, size_t cap) {
-    if (!w->planet.loaded || site_id >= w->planet.site_count) {
-        snprintf(buf, cap, "Site-%u", site_id);
-        return;
+    if (!buf || !cap) return;
+    uint32_t z = 0u, c = 0u, d = 0u;
+    if (w && ds_world_site_zcd(&w->planet, site_id, &z, &c, &d)) {
+        snprintf(buf, cap, "Z%uC%uD%u", z, c, d);
+    } else {
+        snprintf(buf, cap, "D%u", site_id + 1u);
     }
-    const DsSiteRec *st = &w->planet.sites[site_id];
-    if (st->name.len > 0u) {
-        snprintf(buf, cap, "%s", ds_bin_str(&w->planet.bin, st->name, NULL));
-        return;
-    }
-    uint64_t r = wmix64(st->seed);
-    static const char *minor_nouns[6] = { "Camp", "Cairn", "Shoal", "Outpost", "Seam", "Anchor" };
-    snprintf(buf, cap, "%s-%s-%u",
-             g_space_prefix[r % 12u], minor_nouns[(r >> 8) % 6u], site_id);
 }
 
 void ds_world_space_label(const DsWorld *w, const DsSpaceRec *sp, char *buf, size_t cap) {
-    if (!sp) { snprintf(buf, cap, "Open Ground"); return; }
-    if (w->planet.loaded && sp->name.len > 0u) {
-        snprintf(buf, cap, "%s", ds_bin_str(&w->planet.bin, sp->name, NULL));
+    if (!buf || !cap) return;
+    if (!sp) {
+        snprintf(buf, cap, "D1");
         return;
     }
-    if (sp->space_id == 0u) {
-        snprintf(buf, cap, "Hub %s", g_space_kind_noun[0]);
+    bool has_level = w && w->planet.loaded && sp->site_id < w->planet.site_count &&
+                     w->planet.sites[sp->site_id].level_count > 0u;
+    if (has_level) {
+        snprintf(buf, cap, "F%u / R%u", (unsigned)sp->level_id + 1u, (unsigned)sp->space_id + 1u);
         return;
     }
-    uint64_t r = wmix64(sp->seed);
-    snprintf(buf, cap, "%s %s",
-             g_space_prefix[r % 12u],
-             g_space_kind_noun[sp->space_kind % 8u]);
+    uint32_t d = sp->site_id + 1u;
+    if (w) ds_world_site_zcd(&w->planet, sp->site_id, NULL, NULL, &d);
+    snprintf(buf, cap, "D%u", d);
 }
 
+void ds_world_format_code(const DsWorld *w, uint16_t body_id, uint32_t site_id,
+                          uint16_t level_id, uint16_t space_id, bool has_level,
+                          char *buf, size_t cap) {
+    if (!buf || !cap) return;
+    unsigned s = (unsigned)w->system_id;
+    unsigned p = (unsigned)body_id + 1u;
+    uint32_t z = 1u, c = 1u, d = site_id + 1u;
+    if (w->planet.loaded && body_id == w->planet.body_id && site_id < w->planet.site_count) {
+        if (!ds_world_site_zcd(&w->planet, site_id, &z, &c, &d)) return;
+        if (has_level) {
+            snprintf(buf, cap, "S%uP%uZ%uC%uD%uF%uR%u",
+                     s, p, z, c, d, (unsigned)level_id + 1u, (unsigned)space_id + 1u);
+        } else {
+            snprintf(buf, cap, "S%uP%uZ%uC%uD%u", s, p, z, c, d);
+        }
+        return;
+    }
+    if (site_id == 0u) {
+        if (has_level) {
+            snprintf(buf, cap, "S%uP%uZ1C1D1F%uR%u",
+                     s, p, (unsigned)level_id + 1u, (unsigned)space_id + 1u);
+        } else {
+            snprintf(buf, cap, "S%uP%uZ1C1D1", s, p);
+        }
+        return;
+    }
+    if (has_level) {
+        snprintf(buf, cap, "S%uP%uD%uF%uR%u",
+                 s, p, d, (unsigned)level_id + 1u, (unsigned)space_id + 1u);
+    } else {
+        snprintf(buf, cap, "S%uP%uD%u", s, p, d);
+    }
+}
+
+void ds_world_site_code(const DsWorld *w, uint32_t site_id, char *buf, size_t cap) {
+    ds_world_format_code(w, w->planet.body_id, site_id, 0u, 0u, false, buf, cap);
+}
+
+static char ascii_upper(char c) {
+    return (c >= 'a' && c <= 'z') ? (char)(c - ('a' - 'A')) : c;
+}
+
+bool ds_world_parse_code(const DsWorld *w, const char *code, DsWorldCoord *out) {
+    if (!w || !code || !out || !w->sys.body_count) return false;
+    const char *p = code;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (!*p) return false;
+
+    uint32_t v_s = w->system_id;
+    uint32_t v_p = (uint32_t)w->vm.party_coord.body_id + 1u;
+    uint32_t v_z = 1u, v_c = 1u, v_d = 1u;
+    if (w->planet.loaded && w->vm.party_coord.body_id == w->planet.body_id) {
+        ds_world_site_zcd(&w->planet, w->vm.party_coord.site_id, &v_z, &v_c, &v_d);
+    }
+    uint32_t v_f = (uint32_t)w->vm.party_coord.level_id + 1u;
+    uint32_t v_r = (uint32_t)w->vm.party_coord.space_id + 1u;
+    unsigned mask = 0u; /* bits: 0=S, 1=P, 2=Z, 3=C, 4=D, 5=F, 6=R */
+    int last_bit = -1;
+
+    while (*p) {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (!*p) break;
+
+        unsigned bit = 99u;
+        char c0 = ascii_upper(p[0]);
+        if (c0 == 'S')      { bit = 0u; ++p; }
+        else if (c0 == 'P') { bit = 1u; ++p; }
+        else if (c0 == 'Z') { bit = 2u; ++p; }
+        else if (c0 == 'C') { bit = 3u; ++p; }
+        else if (c0 == 'D') { bit = 4u; ++p; }
+        else if (c0 == 'F') { bit = 5u; ++p; }
+        else if (c0 == 'R') { bit = 6u; ++p; }
+        else return false;
+
+        if ((int)bit <= last_bit || (mask & (1u << bit))) return false;
+        if (*p < '0' || *p > '9') return false;
+
+        uint64_t val = 0u;
+        while (*p >= '0' && *p <= '9') {
+            val = val * 10u + (uint64_t)(*p - '0');
+            if (val > UINT32_MAX) return false;
+            ++p;
+        }
+        if (bit != 0u && val == 0u) return false;
+
+        mask |= (1u << bit);
+        last_bit = (int)bit;
+        switch (bit) {
+            case 0u: v_s = (uint32_t)val; break;
+            case 1u: v_p = (uint32_t)val; break;
+            case 2u: v_z = (uint32_t)val; break;
+            case 3u: v_c = (uint32_t)val; break;
+            case 4u: v_d = (uint32_t)val; break;
+            case 5u: v_f = (uint32_t)val; break;
+            case 6u: v_r = (uint32_t)val; break;
+        }
+
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p == '-' || *p == '/') {
+            ++p;
+            while (*p == ' ' || *p == '\t') ++p;
+            if (!*p) return false;
+        }
+    }
+
+    if (!mask) return false;
+    if ((mask & (1u << 0u)) && v_s != (uint32_t)w->system_id) return false;
+    if (v_p == 0u || (v_p - 1u) >= w->sys.body_count) return false;
+
+    uint16_t body_id = (uint16_t)(v_p - 1u);
+    bool any_zcd = (mask & ((1u << 2u) | (1u << 3u) | (1u << 4u))) != 0u;
+    if (mask & (1u << 1u)) {
+        if (!(mask & (1u << 2u))) v_z = 1u;
+        if (!(mask & (1u << 3u))) v_c = 1u;
+        if (!(mask & (1u << 4u))) v_d = 1u;
+        if (!(mask & (1u << 5u))) v_f = 1u;
+        if (!(mask & (1u << 6u))) v_r = 1u;
+    } else if (mask & (1u << 2u)) {
+        if (!(mask & (1u << 3u))) v_c = 1u;
+        if (!(mask & (1u << 4u))) v_d = 1u;
+        if (!(mask & (1u << 5u))) v_f = 1u;
+        if (!(mask & (1u << 6u))) v_r = 1u;
+    } else if (mask & (1u << 3u)) {
+        if (!(mask & (1u << 4u))) v_d = 1u;
+        if (!(mask & (1u << 5u))) v_f = 1u;
+        if (!(mask & (1u << 6u))) v_r = 1u;
+    } else if (mask & (1u << 4u)) {
+        if (!(mask & (1u << 5u))) v_f = 1u;
+        if (!(mask & (1u << 6u))) v_r = 1u;
+    } else if (mask & (1u << 5u)) {
+        if (!(mask & (1u << 6u))) v_r = 1u;
+    }
+
+    uint32_t site_id  = 0u;
+    uint32_t level_id = v_f - 1u;
+    uint32_t space_id = v_r - 1u;
+    uint8_t  flags    = 0u;
+
+    if (w->planet.loaded && body_id == w->planet.body_id) {
+        if ((mask & (1u << 1u)) && !any_zcd) {
+            site_id = w->sys.bodies[body_id].primary_hub_site;
+        } else {
+            if (v_z == 0u || (v_z - 1u) >= w->planet.zone_count) return false;
+            const DsZoneRec *zn = &w->planet.zones[v_z - 1u];
+            if (v_c == 0u || (v_c - 1u) >= zn->region_count) return false;
+            uint32_t reg_id = zn->first_region + (v_c - 1u);
+            if (reg_id >= w->planet.region_count) return false;
+            uint32_t first_site = planet_region_first_site(&w->planet, reg_id);
+            uint32_t end_site   = planet_region_first_site(&w->planet, reg_id + 1u);
+            if (v_d == 0u || (v_d - 1u) >= (end_site - first_site)) return false;
+            site_id = first_site + (v_d - 1u);
+        }
+        if (site_id >= w->planet.site_count) return false;
+        const DsSiteRec *st = &w->planet.sites[site_id];
+        if (st->level_count == 0u) {
+            if (mask & ((1u << 5u) | (1u << 6u))) return false;
+            level_id = 0u;
+            space_id = 0u;
+            flags = 0x02u;
+        } else {
+            if (level_id >= st->level_count) return false;
+            const DsLevelRec *lv = &w->planet.levels[st->first_level + level_id];
+            if (space_id >= lv->space_count) return false;
+        }
+    } else {
+        if (!any_zcd) {
+            site_id = w->sys.bodies[body_id].primary_hub_site;
+        } else if (v_z == 1u && v_c == 1u && v_d == 1u) {
+            site_id = 0u;
+        } else {
+            return false;
+        }
+        if (level_id > UINT16_MAX || space_id > UINT16_MAX) return false;
+    }
+
+    *out = (DsWorldCoord){
+        .system_id = w->system_id,
+        .body_id   = body_id,
+        .site_id   = site_id,
+        .level_id  = (uint16_t)level_id,
+        .space_id  = (uint16_t)space_id,
+        .flags     = flags
+    };
+    return true;
+}
 const char *ds_world_term_name(const DsWorld *w, uint32_t term_id) {
     if (!w->planet.loaded || term_id == 0u) return "(unknown)";
     if (term_id <= w->planet.term_count && w->planet.terms[term_id - 1u].term_id == term_id) {
@@ -147,16 +346,256 @@ uint8_t ds_world_link_state(const DsWorld *w, const DsLinkRec *lk) {
  * Container Mounting (core.bin, system-<id>.bin, planet-<id>.bin)
  * ========================================================================= */
 
-static bool mount_core(DsCoreView *cv, const char *path, char *err, size_t err_cap) {
-    int rc = path ? ds_bin_open(&cv->bin, path) : ds_bin_open_resource(&cv->bin, DS_CORE_DATA);
-    if (!path) path = "embedded core";
-    else if (rc == DS_BIN_ERR_NOT_FOUND) {
-        int prc = ds_bin_pack_core_seed(path, 0x434F55525345544FULL);
-        if (prc != DS_BIN_OK) {
-            snprintf(err, err_cap, "core.bin open failed (rc=%d) and auto-pack failed (rc=%d): %s", rc, prc, path);
-            return false;
+static bool wide_to_utf8(const wchar_t *w, char *out, size_t cap) {
+    return WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL) > 0;
+}
+
+static bool utf8_to_wide_buf(const char *s, wchar_t *out, size_t cap) {
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, out, (int)cap) > 0;
+}
+
+static bool exe_dir_utf8(char *out, size_t cap) {
+    wchar_t buf[512];
+    DWORD n = GetModuleFileNameW(NULL, buf, _countof(buf));
+    if (!n || n >= _countof(buf)) return false;
+    wchar_t *slash = wcsrchr(buf, L'\\');
+    if (!slash) return false;
+    *slash = L'\0';
+    return wide_to_utf8(buf, out, cap);
+}
+
+static bool local_app_dir_wide(wchar_t dir[512], bool create_dir, bool *missing) {
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, 512);
+    if (!n || n > 512 - _countof(L"\\DeepSky v3") || wcscat_s(dir, 512, L"\\DeepSky v3") != 0) return false;
+    if (create_dir && !CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    DWORD attr = GetFileAttributesW(dir);
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        if (!missing || GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+        *missing = true;
+    } else if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    return true;
+}
+
+static bool module_save_path(uint16_t system_id, uint64_t sys_hash, bool create_dir,
+                             char *out, size_t cap, bool *missing) {
+    wchar_t dir[512];
+    if (!local_app_dir_wide(dir, create_dir, missing)) return false;
+    char utf8[960];
+    if (!wide_to_utf8(dir, utf8, sizeof(utf8))) return false;
+    snprintf(out, cap, "%s\\journey-%03u-%016llX.delta", utf8, (unsigned)system_id, (unsigned long long)sys_hash);
+    return true;
+}
+
+static bool parse_system_filename(const wchar_t *fname, uint16_t *out_id) {
+    if (_wcsnicmp(fname, L"system-", 7) != 0) return false;
+    const wchar_t *p = fname + 7;
+    if (*p < L'0' || *p > L'9') return false;
+    uint32_t val = 0u;
+    while (*p >= L'0' && *p <= L'9') {
+        val = val * 10u + (uint32_t)(*p - L'0');
+        if (val > UINT16_MAX) return false;
+        ++p;
+    }
+    if (_wcsicmp(p, L".bin") != 0) return false;
+    *out_id = (uint16_t)val;
+    return true;
+}
+
+static void inspect_module_dir(const wchar_t *dir_w, const wchar_t *folder_name,
+                               DsModuleInfo *out, unsigned *count, unsigned max_out) {
+    if (*count >= max_out) return;
+    wchar_t pattern[600];
+    if (swprintf(pattern, _countof(pattern), L"%ls\\system-*.bin", dir_w) < 0) return;
+    pattern[_countof(pattern) - 1] = L'\0';
+
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+
+    char dir_u8[320];
+    if (!wide_to_utf8(dir_w, dir_u8, sizeof(dir_u8))) { FindClose(h); return; }
+
+    do {
+        if (*count >= max_out) break;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        uint16_t sid = 0u;
+        if (!parse_system_filename(fd.cFileName, &sid)) continue;
+
+        char fname_u8[128], sys_path[512];
+        if (!wide_to_utf8(fd.cFileName, fname_u8, sizeof(fname_u8))) continue;
+        snprintf(sys_path, sizeof(sys_path), "%s\\%s", dir_u8, fname_u8);
+
+        DsBinFile sbin;
+        if (ds_bin_open_fast(&sbin, sys_path) != DS_BIN_OK) continue;
+        uint32_t bcnt = 0u, ocnt = 0u;
+        const DsBodyManifest *bm = (const DsBodyManifest *)ds_bin_section(&sbin, DS_TAG_BODY, sizeof(DsBodyManifest), &bcnt);
+        const DsOrbitalEdge  *oe = (const DsOrbitalEdge  *)ds_bin_section(&sbin, DS_TAG_ORBT, sizeof(DsOrbitalEdge),  &ocnt);
+        bool ok = sbin.header->file_kind == DS_FILE_SYSTEM &&
+                  sbin.header->self_id == sid &&
+                  (sbin.header->header_flags & DS_HDR_VERIFIED_ACYC) &&
+                  bm && bcnt > 0u && bcnt <= UINT16_MAX && oe;
+        uint64_t total_bytes = ok ? sbin.header->total_bytes : 0ULL;
+        uint64_t seed = ok ? sbin.header->world_seed : 0ULL;
+        uint64_t hash = ok ? sbin.header->content_hash : 0ULL;
+
+        for (uint32_t i = 0u; ok && i < bcnt; ++i) {
+            const char *bf = ds_bin_str(&sbin, bm[i].bin_filename, NULL);
+            if (!bf || !bf[0]) { ok = false; break; }
+            char bpath[512];
+            wchar_t bw[512];
+            snprintf(bpath, sizeof(bpath), "%s\\%s", dir_u8, bf);
+            WIN32_FILE_ATTRIBUTE_DATA bi;
+            if (!utf8_to_wide_buf(bpath, bw, _countof(bw)) ||
+                !GetFileAttributesExW(bw, GetFileExInfoStandard, &bi) ||
+                (bi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                ok = false;
+                break;
+            }
+            total_bytes += ((uint64_t)bi.nFileSizeHigh << 32) | (uint64_t)bi.nFileSizeLow;
         }
-        rc = ds_bin_open(&cv->bin, path);
+        ds_bin_close(&sbin);
+        if (!ok) continue;
+
+        bool dup = false;
+        for (unsigned k = 0u; k < *count; ++k) {
+            if (out[k].system_id == sid && out[k].content_hash == hash) { dup = true; break; }
+        }
+        if (dup) continue;
+
+        DsModuleInfo *mi = &out[(*count)++];
+        memset(mi, 0, sizeof(*mi));
+        mi->system_id    = sid;
+        mi->body_count   = (uint16_t)bcnt;
+        mi->world_seed   = seed;
+        mi->content_hash = hash;
+        mi->total_bytes  = total_bytes;
+        snprintf(mi->dir, sizeof(mi->dir), "%s", dir_u8);
+        (void)folder_name;
+        snprintf(mi->name, sizeof(mi->name), "S%u", (unsigned)sid);
+
+        char spath[1024];
+        bool missing = false;
+        if (module_save_path(sid, hash, false, spath, sizeof(spath), &missing) && !missing) {
+            wchar_t sw[1024];
+            if (utf8_to_wide_buf(spath, sw, _countof(sw))) {
+                DWORD attr = GetFileAttributesW(sw);
+                mi->has_save = (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
+            }
+        }
+    } while (FindNextFileW(h, &fd));
+
+    FindClose(h);
+}
+
+static void scan_modules_root(const wchar_t *root_w, DsModuleInfo *out, unsigned *count, unsigned max_out) {
+    DWORD attr = GetFileAttributesW(root_w);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return;
+    inspect_module_dir(root_w, NULL, out, count, max_out);
+
+    wchar_t pattern[600];
+    if (swprintf(pattern, _countof(pattern), L"%ls\\*", root_w) < 0) return;
+    pattern[_countof(pattern) - 1] = L'\0';
+
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (*count >= max_out) break;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        wchar_t sub[600];
+        if (swprintf(sub, _countof(sub), L"%ls\\%ls", root_w, fd.cFileName) > 0) {
+            sub[_countof(sub) - 1] = L'\0';
+            inspect_module_dir(sub, fd.cFileName, out, count, max_out);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+unsigned ds_world_scan_modules(DsModuleInfo *out, unsigned max_out) {
+    if (!out || !max_out) return 0u;
+    unsigned count = 0u;
+    wchar_t roots[4][512];
+    unsigned root_count = 0u;
+
+    DWORD env_len = GetEnvironmentVariableW(L"DEEPSKY_MODULES_DIR", roots[root_count], _countof(roots[0]));
+    if (env_len > 0u && env_len < _countof(roots[0])) ++root_count;
+
+    wchar_t exe_w[512];
+    DWORD ex_len = GetModuleFileNameW(NULL, exe_w, _countof(exe_w));
+    if (ex_len > 0u && ex_len < _countof(exe_w)) {
+        wchar_t *sl = wcsrchr(exe_w, L'\\');
+        if (sl) {
+            *sl = L'\0';
+            if (swprintf(roots[root_count], _countof(roots[0]), L"%ls\\modules", exe_w) > 0) ++root_count;
+        }
+    }
+
+    wchar_t cwd_w[512];
+    DWORD cw_len = GetCurrentDirectoryW(_countof(cwd_w), cwd_w);
+    if (cw_len > 0u && cw_len < _countof(cwd_w)) {
+        if (swprintf(roots[root_count], _countof(roots[0]), L"%ls\\modules", cwd_w) > 0) ++root_count;
+    }
+
+    wchar_t app_w[512];
+    bool missing = false;
+    if (local_app_dir_wide(app_w, false, &missing) && !missing) {
+        if (swprintf(roots[root_count], _countof(roots[0]), L"%ls\\modules", app_w) > 0) ++root_count;
+    }
+
+    for (unsigned r = 0u; r < root_count && count < max_out; ++r) {
+        scan_modules_root(roots[r], out, &count, max_out);
+    }
+
+    for (unsigned i = 1u; i < count; ++i) {
+        DsModuleInfo key = out[i];
+        unsigned j = i;
+        while (j > 0u && (out[j - 1u].system_id > key.system_id ||
+                          (out[j - 1u].system_id == key.system_id && strcmp(out[j - 1u].name, key.name) > 0))) {
+            out[j] = out[j - 1u];
+            --j;
+        }
+        out[j] = key;
+    }
+    return count;
+}
+
+static bool mount_core(DsCoreView *cv, const char *mod_dir, bool allow_pack_in_dir, char *err, size_t err_cap) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s\\core.bin", mod_dir);
+    int rc = ds_bin_open(&cv->bin, path);
+
+    if (rc == DS_BIN_ERR_NOT_FOUND) {
+        char edir[512], shared[600];
+        if (exe_dir_utf8(edir, sizeof(edir))) {
+            snprintf(shared, sizeof(shared), "%s\\core.bin", edir);
+            int src = ds_bin_open(&cv->bin, shared);
+            if (src == DS_BIN_OK) { rc = DS_BIN_OK; snprintf(path, sizeof(path), "%s", shared); }
+        }
+    }
+    if (rc == DS_BIN_ERR_NOT_FOUND) {
+        char pack_path[600];
+        if (allow_pack_in_dir) {
+            snprintf(pack_path, sizeof(pack_path), "%s", path);
+        } else {
+            wchar_t app_w[512];
+            char app_u8[512];
+            if (!local_app_dir_wide(app_w, true, NULL) || !wide_to_utf8(app_w, app_u8, sizeof(app_u8))) {
+                snprintf(err, err_cap, "core.bin not found and LocalAppData is unavailable.");
+                return false;
+            }
+            snprintf(pack_path, sizeof(pack_path), "%s\\core.bin", app_u8);
+        }
+        rc = ds_bin_open(&cv->bin, pack_path);
+        if (rc == DS_BIN_ERR_NOT_FOUND) {
+            int prc = ds_bin_pack_core_seed(pack_path, 0x434F55525345544FULL);
+            if (prc != DS_BIN_OK) {
+                snprintf(err, err_cap, "core.bin open failed (rc=%d) and auto-pack failed (rc=%d): %s", rc, prc, pack_path);
+                return false;
+            }
+            rc = ds_bin_open(&cv->bin, pack_path);
+        }
+        snprintf(path, sizeof(path), "%s", pack_path);
     }
     if (rc != DS_BIN_OK) {
         snprintf(err, err_cap, "core.bin open failed (rc=%d): %s", rc, path);
@@ -186,30 +625,8 @@ invalid:
     return false;
 }
 
-const uint16_t *ds_world_catalog(unsigned *count) {
-    *count=0;
-    HRSRC resource=FindResourceW(NULL,MAKEINTRESOURCEW(DS_WORLD_INDEX),MAKEINTRESOURCEW(10));
-    if (!resource) return NULL;
-    DWORD bytes=SizeofResource(NULL,resource);
-    if (!bytes || bytes%sizeof(uint16_t) || bytes>DS_EMBEDDED_WORLDS_MAX*sizeof(uint16_t)) return NULL;
-    HGLOBAL loaded=LoadResource(NULL,resource);
-    const uint16_t *ids=loaded ? LockResource(loaded) : NULL;
-    if (ids) *count=bytes/sizeof(uint16_t);
-    return ids;
-}
-
-static uint16_t system_resource(unsigned slot) {
-    return slot ? (uint16_t)(DS_EXTRA_WORLD_BASE + (slot - 1) * DS_EXTRA_WORLD_STRIDE) : DS_WORLD_DATA;
-}
-
-static uint16_t body_resource(unsigned slot) {
-    return slot ? system_resource(slot) + 1 : DS_BODY_DATA;
-}
-
-static bool mount_system(DsSystemView *sv, const char *path, uint16_t system_id, uint16_t resource,
-                         char *err, size_t err_cap) {
-    int rc = path ? ds_bin_open(&sv->bin, path) : ds_bin_open_resource(&sv->bin, resource);
-    if (!path) path = "embedded system";
+static bool mount_system(DsSystemView *sv, const char *path, uint16_t system_id, char *err, size_t err_cap) {
+    int rc = ds_bin_open(&sv->bin, path);
     if (rc != DS_BIN_OK) {
         snprintf(err, err_cap, "system file open failed (rc=%d, win32=%lu): %s", rc, (unsigned long)GetLastError(), path);
         return false;
@@ -217,16 +634,16 @@ static bool mount_system(DsSystemView *sv, const char *path, uint16_t system_id,
     sv->bodies = (const DsBodyManifest *)ds_bin_section(&sv->bin, DS_TAG_BODY, sizeof(DsBodyManifest), &sv->body_count);
     sv->orbits = (const DsOrbitalEdge  *)ds_bin_section(&sv->bin, DS_TAG_ORBT, sizeof(DsOrbitalEdge),  &sv->orbit_count);
     if (sv->bin.header->file_kind != DS_FILE_SYSTEM || sv->bin.header->self_id != system_id ||
-        !(sv->bin.header->header_flags & 0x02u) || !sv->body_count || !sv->orbits) {
+        !(sv->bin.header->header_flags & DS_HDR_VERIFIED_ACYC) || !sv->body_count || !sv->orbits) {
         snprintf(err, err_cap, "Invalid or unverified system %u: %s", system_id, path);
         return false;
     }
     return true;
 }
 
-/* Check slices before replacing the current mapping and its live pointers. */
 static bool valid_planet_layout(const DsPlanetView *p) {
     if (!p->site_count) return false;
+    if (p->bin.header->header_flags & DS_HDR_EXPANDED_LINKS) return true;
     for (uint32_t i = 0; i < p->site_count; ++i) {
         const DsSiteRec *s = &p->sites[i];
         if (s->site_id != i || s->first_level > p->level_count ||
@@ -250,89 +667,36 @@ static bool valid_planet_layout(const DsPlanetView *p) {
 }
 
 static void unmount_planet(DsPlanetView *p) {
-    free(p->links);
-    free(p->routes.ticks);
-    free(p->index);
-    free(p->refs);
+    free(p->owned_links);
+    ds_port_routes_free(&p->routes);
+    free(p->owned_index);
+    free(p->owned_refs);
     ds_bin_close(&p->bin);
     memset(p, 0, sizeof(*p));
 }
 
-static bool index_reverse(const DsLinkRec *link) {
-    return link->to_body_id == DS_NONE_U16 && link->back_way != 0xFFu &&
-           link->to_site != link->from_site;
-}
-
-/* Index local links once, inter-site roads at both ends, and launches only
- * at their source. Build before the swap so a failure leaves the old view live. */
-static bool index_planet(DsPlanetView *p) {
-    uint64_t count = (uint64_t)p->link_count + p->mech_count + p->lock_count;
-    DsSiteIndex *idx = calloc((size_t)p->site_count + 1u, sizeof(*idx));
-    if (!idx) return false;
-    p->index = idx;
-    for (uint32_t i = 0; i < p->link_count; ++i) {
-        const DsLinkRec *lk = &p->links[i];
-        if (lk->from_site >= p->site_count ||
-            (lk->to_body_id == DS_NONE_U16 && lk->to_site >= p->site_count)) return false;
-        idx[lk->from_site].links++;
-        if (index_reverse(lk)) {
-            idx[lk->to_site].links++;
-            ++count;
-        }
-    }
-    for (uint32_t i = 0; i < p->mech_count; ++i) {
-        if (p->mechs[i].site_id >= p->site_count) return false;
-        idx[p->mechs[i].site_id].mechs++;
-    }
-    for (uint32_t i = 0; i < p->lock_count; ++i) {
-        if (p->locks[i].site_id >= p->site_count) return false;
-        idx[p->locks[i].site_id].locks++;
-    }
-    if (count > UINT32_MAX) return false;
-    p->refs = malloc((size_t)count * sizeof(*p->refs));
-    if (count && !p->refs) return false;
-
-    /* Counts become end offsets, then start offsets as the reverse fill
-     * restores the original file order (including quick-way hotkeys). */
-    uint32_t cursor = 0;
-    for (uint32_t i = 0; i < p->site_count; ++i) {
-        cursor = (idx[i].links += cursor);
-        cursor = (idx[i].mechs += cursor);
-        cursor = (idx[i].locks += cursor);
-    }
-    idx[p->site_count].links = cursor;
-    for (uint32_t i = p->link_count; i-- > 0;) {
-        const DsLinkRec *lk = &p->links[i];
-        p->refs[--idx[lk->from_site].links] = i;
-        if (index_reverse(lk)) p->refs[--idx[lk->to_site].links] = i;
-    }
-    for (uint32_t i = p->mech_count; i-- > 0;)
-        p->refs[--idx[p->mechs[i].site_id].mechs] = i;
-    for (uint32_t i = p->lock_count; i-- > 0;)
-        p->refs[--idx[p->locks[i].site_id].locks] = i;
-    return true;
-}
-
 static bool refresh_port_routes(const DsWorld *w, DsPlanetView *p) {
     DsPortRoutes next;
-    if (!ds_home_routes(&p->bin, w->sys.bodies, w->sys.body_count, w->sys.orbits, w->sys.orbit_count,
-                        w->vm.links, w->vm.link_count, &next)) return false;
-    free(p->routes.ticks);
+    if (!ds_compute_port_routes(p->sites, p->site_count, p->levels, p->level_count,
+                                p->spaces, p->space_count, p->links, p->link_count,
+                                w->sys.bodies, w->sys.body_count, w->sys.orbits, w->sys.orbit_count,
+                                w->vm.links, w->vm.link_count, &next)) return false;
+    ds_port_routes_free(&p->routes);
     p->routes = next;
     p->route_revision = w->vm.link_revision;
     return true;
 }
 
-static bool open_planet_bin(const DsSystemView *sys, const char *dir, uint16_t resource, uint16_t body_id,
+static bool open_planet_bin(const DsSystemView *sys, const char *dir, uint16_t body_id,
                             DsBinFile *bin, char *err, size_t err_cap) {
-    if (body_id >= sys->body_count || (!dir && body_id >= DS_EXTRA_WORLD_STRIDE - 1)) return false;
+    if (!dir || body_id >= sys->body_count) return false;
     const DsBodyManifest *bm = &sys->bodies[body_id];
     const char *fname = ds_bin_str(&sys->bin, bm->bin_filename, NULL);
     if (!fname || !fname[0]) return false;
 
     char full_path[512];
-    snprintf(full_path, sizeof(full_path), "%s%s%s", dir ? dir : "", dir ? "\\" : "", fname);
-    int rc = dir ? ds_bin_open(bin, full_path) : ds_bin_open_resource(bin, (uint16_t)(resource + body_id));
+    snprintf(full_path, sizeof(full_path), "%s\\%s", dir, fname);
+    int rc = ds_bin_open_fast(bin, full_path);
     if (rc != DS_BIN_OK) {
         snprintf(err, err_cap, "Planet open failed (rc=%d, win32=%lu): %s", rc, (unsigned long)GetLastError(), full_path);
         return false;
@@ -352,8 +716,7 @@ static bool open_planet_bin(const DsSystemView *sys, const char *dir, uint16_t r
 static bool mount_planet(DsWorld *w, uint16_t body_id) {
     if (w->planet.loaded && w->planet.body_id == body_id) return true;
     DsPlanetView next = {0};
-    if (!open_planet_bin(&w->sys, w->embedded ? NULL : w->sys_dir, w->embedded_body_resource, body_id, &next.bin,
-                         w->last_err, sizeof(w->last_err))) return false;
+    if (!open_planet_bin(&w->sys, w->sys_dir, body_id, &next.bin, w->last_err, sizeof(w->last_err))) return false;
     const char *fname = ds_bin_str(&w->sys.bin, w->sys.bodies[body_id].bin_filename, NULL);
 
     DsPlanetView *p = &next;
@@ -366,7 +729,6 @@ static bool mount_planet(DsWorld *w, uint16_t body_id) {
     p->sites     = (const DsSiteRec        *)ds_bin_section(&p->bin, DS_TAG_SITE, sizeof(DsSiteRec),        &p->site_count);
     p->levels    = (const DsLevelRec       *)ds_bin_section(&p->bin, DS_TAG_LEVL, sizeof(DsLevelRec),       &p->level_count);
     p->spaces    = (const DsSpaceRec       *)ds_bin_section(&p->bin, DS_TAG_SPCE, sizeof(DsSpaceRec),       &p->space_count);
-    p->links     = ds_floor_links(&p->bin, &p->link_count);
     p->societies = (const DsSocietyRec     *)ds_bin_section(&p->bin, DS_TAG_SOCI, sizeof(DsSocietyRec),     &p->society_count);
     p->factions  = (const DsFactionRec     *)ds_bin_section(&p->bin, DS_TAG_FACT, sizeof(DsFactionRec),     &p->faction_count);
     p->mechs     = (const DsMechanismRec   *)ds_bin_section(&p->bin, DS_TAG_MECH, sizeof(DsMechanismRec),   &p->mech_count);
@@ -377,11 +739,60 @@ static bool mount_planet(DsWorld *w, uint16_t body_id) {
     p->rules     = (const DsRuleRec        *)ds_bin_section(&p->bin, DS_TAG_RULE, sizeof(DsRuleRec),        &p->rule_count);
     p->locks     = (const DsLockQueryRec   *)ds_bin_section(&p->bin, DS_TAG_LOCK, sizeof(DsLockQueryRec),   &p->lock_count);
 
-    if (!p->links || !valid_planet_layout(p) || !index_planet(p) || (body_id == 0 && !refresh_port_routes(w,p))) {
-        snprintf(w->last_err, sizeof(w->last_err), "Cannot validate or index planet tables: %s", fname);
+    if (p->bin.header->header_flags & DS_HDR_EXPANDED_LINKS) {
+        p->links = (const DsLinkRec *)ds_bin_section(&p->bin, DS_TAG_LINK, sizeof(DsLinkRec), &p->link_count);
+    } else {
+        p->owned_links = ds_floor_links(&p->bin, &p->link_count);
+        p->links = p->owned_links;
+    }
+
+    if (!p->links || !valid_planet_layout(p)) {
+        snprintf(w->last_err, sizeof(w->last_err), "Cannot validate planet tables: %s", fname);
         unmount_planet(p);
         return false;
     }
+
+    /* Zero-copy bind precomputed SIDX/SREF if present, else build fallback index */
+    uint32_t sidx_cnt = 0u, sref_cnt = 0u;
+    const DsSiteIndex *mapped_idx = (const DsSiteIndex *)ds_bin_section(&p->bin, DS_TAG_SIDX, sizeof(DsSiteIndex), &sidx_cnt);
+    const uint32_t    *mapped_ref = (const uint32_t    *)ds_bin_section(&p->bin, DS_TAG_SREF, sizeof(uint32_t),    &sref_cnt);
+    if ((p->bin.header->header_flags & DS_HDR_EXPANDED_LINKS) &&
+        mapped_idx && sidx_cnt == p->site_count + 1u &&
+        mapped_idx[0].links == 0u && mapped_idx[p->site_count].links == sref_cnt &&
+        (sref_cnt == 0u || mapped_ref != NULL)) {
+        p->index = mapped_idx;
+        p->refs  = mapped_ref;
+    } else {
+        if (!ds_build_site_index(p->site_count, p->links, p->link_count,
+                                 p->mechs, p->mech_count, p->locks, p->lock_count,
+                                 &p->owned_index, &p->owned_refs, NULL)) {
+            snprintf(w->last_err, sizeof(w->last_err), "Cannot index planet tables: %s", fname);
+            unmount_planet(p);
+            return false;
+        }
+        p->index = p->owned_index;
+        p->refs  = p->owned_refs;
+    }
+
+    if (body_id == 0u) {
+        uint32_t pmet_cnt = 0u, ptck_cnt = 0u;
+        const DsPortMeta *pmet = (const DsPortMeta *)ds_bin_section(&p->bin, DS_TAG_PMET, sizeof(DsPortMeta), &pmet_cnt);
+        const uint32_t   *ptck = (const uint32_t   *)ds_bin_section(&p->bin, DS_TAG_PTCK, sizeof(uint32_t),   &ptck_cnt);
+        if (w->vm.link_count == 0u && pmet && pmet_cnt == 1u && ptck && ptck_cnt == p->space_count + p->site_count) {
+            p->routes.ticks       = ptck;
+            p->routes.owned_ticks = NULL;
+            p->routes.locations   = pmet->locations;
+            p->routes.reachable   = pmet->reachable;
+            p->routes.hubs        = pmet->hubs;
+            p->routes.launch      = (pmet->flags & 1u) != 0u;
+            p->route_revision     = w->vm.link_revision;
+        } else if (!refresh_port_routes(w, p)) {
+            snprintf(w->last_err, sizeof(w->last_err), "Cannot compute P1 port routes: %s", fname);
+            unmount_planet(p);
+            return false;
+        }
+    }
+
     unmount_planet(&w->planet);
     w->planet = next;
     ds_dl_clear(&w->datalog);
@@ -401,7 +812,6 @@ static bool mount_planet(DsWorld *w, uint16_t body_id) {
 /* =========================================================================
  * Default 5-Hero Party Creation
  * ========================================================================= */
-
 static void add_novice_techniques(const DsWorld *w, DsHeroState *h) {
     if (w->core.tech_count > DS_TECH_WISPLIGHT && (h->calling_id == 3 || h->calling_id == 4))
         h->tech_bits[0] |= (1u << DS_TECH_SPARK) | (1u << DS_TECH_WISPLIGHT);
@@ -572,27 +982,26 @@ static void refresh_exits(DsWorld *w) {
         ev->state      = ds_world_link_state(w, lk);
 
         if (ev->to_body_id != DS_NONE_U16 && ev->to_body_id < w->sys.body_count) {
-            const char *bname = ds_bin_str(&w->sys.bin, w->sys.bodies[ev->to_body_id].name, NULL);
-            snprintf(ev->dest_label,  sizeof(ev->dest_label),  "Launch -> %s", bname);
-            snprintf(ev->coord_label, sizeof(ev->coord_label), "SOLIS:%s:HUB", bname);
+            snprintf(ev->dest_label, sizeof(ev->dest_label), "P%u", (unsigned)ev->to_body_id + 1u);
+            ds_world_format_code(w, ev->to_body_id, ev->to_site, ev->to_level, ev->to_space, true,
+                                 ev->coord_label, sizeof(ev->coord_label));
         } else if (ev->to_site != sid) {
-            char sn[48];
-            ds_world_site_label(w, ev->to_site, sn, sizeof(sn));
-            snprintf(ev->dest_label,  sizeof(ev->dest_label),  "%s", sn);
-            snprintf(ev->coord_label, sizeof(ev->coord_label), "Site %u:L%u", ev->to_site, (unsigned)ev->to_level);
+            bool dest_has_lvl = ev->to_site < w->planet.site_count &&
+                                w->planet.sites[ev->to_site].level_count > 0u;
+            ds_world_site_label(w, ev->to_site, ev->dest_label, sizeof(ev->dest_label));
+            ds_world_format_code(w, w->planet.body_id, ev->to_site, ev->to_level, ev->to_space, dest_has_lvl,
+                                 ev->coord_label, sizeof(ev->coord_label));
         } else if (ev->to_level != lid) {
-            snprintf(ev->dest_label,  sizeof(ev->dest_label),  "Level %u Hub", (unsigned)ev->to_level);
-            snprintf(ev->coord_label, sizeof(ev->coord_label), "%s:L%u:S0", w->lex_seg[5], (unsigned)ev->to_level);
+            snprintf(ev->dest_label, sizeof(ev->dest_label), "F%u / R%u",
+                     (unsigned)ev->to_level + 1u, (unsigned)ev->to_space + 1u);
+            ds_world_format_code(w, w->planet.body_id, ev->to_site, ev->to_level, ev->to_space, true,
+                                 ev->coord_label, sizeof(ev->coord_label));
         } else {
-            const DsSpaceRec *tsp = NULL;
-            if (w->cur_level && ev->to_space < w->cur_level->space_count) {
-                tsp = &w->planet.spaces[w->cur_level->first_space + ev->to_space];
-            }
-            char label[64];
-            ds_world_space_label(w, tsp, label, sizeof(label));
-            snprintf(ev->dest_label, sizeof(ev->dest_label), "S%u  %s%s", ev->to_space,
-                     lk->back_way == 0xff ? "One-way · " : "", label);
-            snprintf(ev->coord_label, sizeof(ev->coord_label), "L%u:S%u", (unsigned)ev->to_level, (unsigned)ev->to_space);
+            snprintf(ev->dest_label, sizeof(ev->dest_label), "F%u / R%u%s",
+                     (unsigned)ev->to_level + 1u, (unsigned)ev->to_space + 1u,
+                     lk->back_way == 0xff ? "  \xC2\xB7  One-way" : "");
+            ds_world_format_code(w, w->planet.body_id, ev->to_site, ev->to_level, ev->to_space, w->cur_level != NULL,
+                                 ev->coord_label, sizeof(ev->coord_label));
         }
         if (w->cur_space->space_kind == DS_SPACE_HUB) {
             unsigned rank = hub_order(ev, sid, lid);
@@ -730,24 +1139,23 @@ bool ds_world_enter(DsWorld *w, uint16_t body_id, uint32_t site_id,
         w->cur_lock = &p->locks[p->refs[range->locks]];
     }
 
-    /* Build 9-tier lexical coordinate segments */
-    snprintf(w->lex_seg[0], sizeof(w->lex_seg[0]), "SOLIS");
-    snprintf(w->lex_seg[1], sizeof(w->lex_seg[1]), "%s",
-             ds_bin_str(&w->sys.bin, w->sys.bodies[body_id].name, NULL));
-    snprintf(w->lex_seg[2], sizeof(w->lex_seg[2]), "%s",
-             w->cur_domain ? ds_bin_str(&p->bin, w->cur_domain->name, NULL) : "DOMAIN");
-    snprintf(w->lex_seg[3], sizeof(w->lex_seg[3]), "%s",
-             w->cur_zone ? ds_bin_str(&p->bin, w->cur_zone->name, NULL) : "ZONE");
-    snprintf(w->lex_seg[4], sizeof(w->lex_seg[4]), "%s",
-             w->cur_region ? ds_bin_str(&p->bin, w->cur_region->name, NULL) : "REGION");
-    ds_world_site_label(w, site_id, w->lex_seg[5], sizeof(w->lex_seg[5]));
-    snprintf(w->lex_seg[6], sizeof(w->lex_seg[6]), "L%u", (unsigned)level_id);
+    /* Build hierarchical locational codes and decomposed display segments */
+    uint32_t z_idx = 1u, c_idx = 1u, d_idx = site_id + 1u;
+    ds_world_site_zcd(p, site_id, &z_idx, &c_idx, &d_idx);
+    snprintf(w->lex_seg[0], sizeof(w->lex_seg[0]), "S%u", (unsigned)w->system_id);
+    snprintf(w->lex_seg[1], sizeof(w->lex_seg[1]), "P%u", (unsigned)body_id + 1u);
+    snprintf(w->lex_seg[2], sizeof(w->lex_seg[2]), "Z%u", z_idx);
+    snprintf(w->lex_seg[3], sizeof(w->lex_seg[3]), "C%u", c_idx);
+    snprintf(w->lex_seg[4], sizeof(w->lex_seg[4]), "D%u", d_idx);
+    snprintf(w->lex_seg[5], sizeof(w->lex_seg[5]), "Z%uC%uD%u", z_idx, c_idx, d_idx);
+    if (w->cur_level) snprintf(w->lex_seg[6], sizeof(w->lex_seg[6]), "F%u", (unsigned)level_id + 1u);
+    else snprintf(w->lex_seg[6], sizeof(w->lex_seg[6]), "Z%uC%u", z_idx, c_idx);
+    snprintf(w->top_code, sizeof(w->top_code), "S%u / P%u", (unsigned)w->system_id, (unsigned)body_id + 1u);
     ds_world_space_label(w, w->cur_space, w->space_name, sizeof(w->space_name));
 
-    snprintf(w->full_coord, sizeof(w->full_coord), "%s:%s:%s:%s:%s:%s:%s:%s",
-             w->lex_seg[0], w->lex_seg[1], w->lex_seg[2], w->lex_seg[3],
-             w->lex_seg[4], w->lex_seg[5], w->lex_seg[6], w->space_name);
-
+    ds_world_format_code(w, body_id, site_id, level_id, space_id, w->cur_level != NULL,
+                         w->loc_code, sizeof(w->loc_code));
+    snprintf(w->full_coord, sizeof(w->full_coord), "%s", w->loc_code);
     refresh_exits(w);
     rebuild_clue_prose(w);
     return true;
@@ -870,27 +1278,12 @@ invalid_history:
     return false;
 }
 
-/* Embedded worlds share a save across moves/renames on the same account.
+/* Installed modules share LocalAppData saves across moves/renames on the same account.
  * Different seeds, system IDs and scales get independent journeys. */
-static bool local_save_path(DsWorld *w, bool create_dir, bool *missing) {
-    wchar_t dir[512];
-    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, 512);
-    if (!n || n > 512 - _countof(L"\\DeepSky v3") || wcscat_s(dir, 512, L"\\DeepSky v3") != 0) return false;
-    if (create_dir && !CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
-    DWORD attr = GetFileAttributesW(dir);
-    if (attr == INVALID_FILE_ATTRIBUTES) {
-        if (!missing || GetLastError() != ERROR_FILE_NOT_FOUND) return false;
-        *missing = true;
-    } else if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
-    char utf8[960];
-    if (!WideCharToMultiByte(CP_UTF8, 0, dir, -1, utf8, sizeof(utf8), NULL, NULL)) return false;
-    snprintf(w->save_path, sizeof(w->save_path), "%s\\journey-%03u-%016llX.delta", utf8, w->system_id,
-             (unsigned long long)w->sys.bin.header->content_hash);
-    return true;
-}
-
 int ds_world_save_delta(DsWorld *w, uint8_t focused_hero, int8_t pos_x, int8_t pos_y, uint8_t facing) {
-    if (w->embedded && !local_save_path(w, true, NULL)) return DS_BIN_ERR_IO;
+    if (w->use_local_save &&
+        !module_save_path(w->system_id, w->sys.bin.header->content_hash, true, w->save_path, sizeof(w->save_path), NULL))
+        return DS_BIN_ERR_IO;
     const char *dpath = w->save_path;
 
     DsSaveMeta meta;
@@ -959,40 +1352,38 @@ static void release_world(DsWorld *w) {
     ds_dl_free(&w->datalog);
 }
 
-static bool validate_homeworld_start(DsWorld *w) {
+static bool validate_primary_port(DsWorld *w) {
     if (!mount_planet(w, 0)) return false;
     const DsPortRoutes *r = &w->planet.routes;
     if (!r->hubs || !r->launch || r->reachable != r->locations) {
-        snprintf(w->last_err, sizeof(w->last_err), "Homeworld lacks a starting hub or a connected launch port.");
+        snprintf(w->last_err, sizeof(w->last_err), "P1 lacks a starting hub or a connected launch port.");
         return false;
     }
     return true;
 }
 
-/* After each body, the selected hub is uniform over all rooms seen so far.
- * Sample by room count so a small body has the same odds per hub as a large one. */
-static bool sample_system_hubs(DsWorld *w, const DsSystemView *sys, const char *dir, uint16_t resource,
-                               uint32_t *seen, DsWorldCoord *selected) {
+/* O(1) per-body reservoir sample over materialized levels (room 0 of every level is a hub). */
+static bool sample_system_hubs(DsWorld *w, const DsSystemView *sys, const char *dir,
+                               uint32_t *seen, DsWorldCoord *selected, char *sel_dir, size_t sel_dir_cap,
+                               char *sel_name, size_t sel_name_cap, const char *cand_name) {
     for (uint32_t body = 0; body < sys->body_count; ++body) {
         DsBinFile bin = {0};
-        if (!open_planet_bin(sys, dir, resource, (uint16_t)body, &bin, w->last_err, sizeof(w->last_err))) return false;
-        uint32_t count;
-        const DsSpaceRec *rooms = ds_bin_section(&bin, DS_TAG_SPCE, sizeof(DsSpaceRec), &count);
-        if (!rooms) {
-            snprintf(w->last_err, sizeof(w->last_err), "Missing room table for system %u, body %u.",
+        if (!open_planet_bin(sys, dir, (uint16_t)body, &bin, w->last_err, sizeof(w->last_err))) return false;
+        uint32_t level_count = 0u;
+        const DsLevelRec *levels = (const DsLevelRec *)ds_bin_section(&bin, DS_TAG_LEVL, sizeof(DsLevelRec), &level_count);
+        if (!levels) {
+            snprintf(w->last_err, sizeof(w->last_err), "Missing level table for system %u, body %u.",
                      (unsigned)sys->bin.header->self_id, body);
             ds_bin_close(&bin);
             return false;
         }
-        uint32_t hubs = 0;
-        for (uint32_t i = 0; i < count; ++i) hubs += rooms[i].space_kind == DS_SPACE_HUB;
-        if (hubs > UINT32_MAX - *seen) {
+        if (level_count > UINT32_MAX - *seen) {
             snprintf(w->last_err, sizeof(w->last_err), "Too many hubs in the starting pool.");
             ds_bin_close(&bin);
             return false;
         }
-        if (hubs) {
-            *seen += hubs;
+        if (level_count) {
+            *seen += level_count;
             unsigned draw;
             uint32_t discard = (0u - *seen) % *seen;
             do {
@@ -1003,16 +1394,15 @@ static bool sample_system_hubs(DsWorld *w, const DsSystemView *sys, const char *
                 }
             } while (draw < discard);
             uint32_t rank = draw % *seen;
-            if (rank < hubs)
-                for (uint32_t i = 0; i < count; ++i)
-                    if (rooms[i].space_kind == DS_SPACE_HUB && rank-- == 0) {
-                        *selected = (DsWorldCoord){.system_id = (uint16_t)sys->bin.header->self_id,
-                                                   .body_id = (uint16_t)body,
-                                                   .site_id = rooms[i].site_id,
-                                                   .level_id = rooms[i].level_id,
-                                                   .space_id = rooms[i].space_id};
-                        break;
-                    }
+            if (rank < level_count) {
+                *selected = (DsWorldCoord){.system_id = (uint16_t)sys->bin.header->self_id,
+                                           .body_id   = (uint16_t)body,
+                                           .site_id   = levels[rank].site_id,
+                                           .level_id  = levels[rank].level_id,
+                                           .space_id  = 0u};
+                if (sel_dir && sel_dir_cap) snprintf(sel_dir, sel_dir_cap, "%s", dir);
+                if (sel_name && sel_name_cap && cand_name) snprintf(sel_name, sel_name_cap, "%s", cand_name);
+            }
         }
         ds_bin_close(&bin);
     }
@@ -1020,13 +1410,12 @@ static bool sample_system_hubs(DsWorld *w, const DsSystemView *sys, const char *
 }
 
 static bool start_at_hub(DsWorld *w, const DsWorldCoord *chosen) {
-    if (!validate_homeworld_start(w)) return false;
+    if (!validate_primary_port(w)) return false;
     DsWorldCoord hub;
     if (chosen) hub = *chosen;
     else {
         uint32_t seen = 0;
-        if (!sample_system_hubs(w, &w->sys, w->embedded ? NULL : w->sys_dir, w->embedded_body_resource, &seen,
-                                &hub)) return false;
+        if (!sample_system_hubs(w, &w->sys, w->sys_dir, &seen, &hub, NULL, 0u, NULL, 0u, NULL)) return false;
         if (!seen) {
             snprintf(w->last_err, sizeof(w->last_err), "No pre-generated hub rooms in this system.");
             return false;
@@ -1041,45 +1430,37 @@ static bool start_at_hub(DsWorld *w, const DsWorldCoord *chosen) {
     return ds_world_enter(w, hub.body_id, hub.site_id, hub.level_id, hub.space_id);
 }
 
-static bool open_world(DsWorld *w, const char *sys_dir, uint16_t system_id, const DsWorldCoord *chosen,
+static bool open_world(DsWorld *w, const char *sys_dir, uint16_t system_id, bool use_local_save,
+                       const char *mod_name, const DsWorldCoord *chosen,
                        uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing) {
     memset(w, 0, sizeof(*w));
-    w->embedded = sys_dir == NULL;
-    if (sys_dir && strlen(sys_dir) >= sizeof(w->sys_dir)) {
+    if (!sys_dir || !sys_dir[0] || strlen(sys_dir) >= sizeof(w->sys_dir)) {
         snprintf(w->last_err, sizeof(w->last_err), "Invalid or overly long world directory.");
         return false;
     }
-    if (sys_dir) snprintf(w->sys_dir, sizeof(w->sys_dir), "%s", sys_dir);
+    snprintf(w->sys_dir, sizeof(w->sys_dir), "%s", sys_dir);
+    (void)mod_name;
+    snprintf(w->module_name, sizeof(w->module_name), "S%u", (unsigned)system_id);
+    w->use_local_save = use_local_save;
     w->system_id = system_id;
-
-    uint16_t resource = DS_WORLD_DATA;
-    if (w->embedded) {
-        unsigned count=0, slot=0;
-        const uint16_t *ids=ds_world_catalog(&count);
-        while (slot<count && ids[slot]!=system_id) ++slot;
-        if (slot==count) {
-            snprintf(w->last_err,sizeof(w->last_err),"World %u is not embedded in this build.",system_id);
-            return false;
-        }
-        resource = system_resource(slot);
-        w->embedded_body_resource = body_resource(slot);
-    }
+    w->void_bearings = load_void_bearings_count(use_local_save);
 
     if (!ds_dl_init(&w->datalog, 256u)) return false;
 
-    char core_path[512], sys_path[512];
+    char sys_path[512];
+    snprintf(sys_path, sizeof(sys_path), "%s\\system-%03u.bin", sys_dir, (unsigned)system_id);
+    if (!mount_system(&w->sys, sys_path, system_id, w->last_err, sizeof(w->last_err))) goto fail;
+    if (!mount_core(&w->core, sys_dir, !use_local_save, w->last_err, sizeof(w->last_err))) goto fail;
+
     bool missing = false;
-    if (sys_dir) {
-        snprintf(core_path, sizeof(core_path), "%s\\core.bin", sys_dir);
-        snprintf(sys_path, sizeof(sys_path), "%s\\system-%03u.bin", sys_dir, (unsigned)system_id);
+    if (use_local_save) {
+        if (!module_save_path(w->system_id, w->sys.bin.header->content_hash, false,
+                              w->save_path, sizeof(w->save_path), &missing)) {
+            snprintf(w->last_err, sizeof(w->last_err), "Cannot access the DeepSky v3 save folder in Local AppData.");
+            goto fail;
+        }
+    } else {
         snprintf(w->save_path, sizeof(w->save_path), "%s\\journey.delta", sys_dir);
-    }
-    if (!mount_system(&w->sys, sys_dir ? sys_path : NULL, system_id, resource,
-                      w->last_err, sizeof(w->last_err))) goto fail;
-    if (!mount_core(&w->core, sys_dir ? core_path : NULL, w->last_err, sizeof(w->last_err))) goto fail;
-    if (w->embedded && !local_save_path(w, false, &missing)) {
-        snprintf(w->last_err, sizeof(w->last_err), "Cannot access the DeepSky v3 save folder in Local AppData.");
-        goto fail;
     }
 
     spawn_fresh_party(w);
@@ -1097,66 +1478,90 @@ fail:
     return false;
 }
 
+bool ds_world_open_module(DsWorld *w, const char *mod_dir, uint16_t system_id, const char *mod_name,
+                          uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing) {
+    return open_world(w, mod_dir, system_id, true, mod_name, NULL,
+                      out_focused_hero, out_pos_x, out_pos_y, out_facing);
+}
+
 bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
                    uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing) {
-    return open_world(w, sys_dir, system_id, NULL, out_focused_hero, out_pos_x, out_pos_y, out_facing);
+    if (sys_dir) {
+        return open_world(w, sys_dir, system_id, false, NULL, NULL,
+                          out_focused_hero, out_pos_x, out_pos_y, out_facing);
+    }
+    DsModuleInfo mods[DS_MAX_MODULES];
+    unsigned count = ds_world_scan_modules(mods, DS_MAX_MODULES);
+    for (unsigned i = 0u; i < count; ++i) {
+        if (mods[i].system_id == system_id) {
+            return open_world(w, mods[i].dir, mods[i].system_id, true, mods[i].name, NULL,
+                              out_focused_hero, out_pos_x, out_pos_y, out_facing);
+        }
+    }
+    memset(w, 0, sizeof(*w));
+    snprintf(w->last_err, sizeof(w->last_err),
+             "Solar system %u was not found in modules\\. Install a module folder or pass a world directory.",
+             (unsigned)system_id);
+    return false;
 }
 
 bool ds_world_open_default(DsWorld *w, uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y,
                            uint8_t *out_facing) {
     memset(w, 0, sizeof(*w));
-    unsigned count;
-    const uint16_t *ids = ds_world_catalog(&count);
+    DsModuleInfo mods[DS_MAX_MODULES];
+    unsigned count = ds_world_scan_modules(mods, DS_MAX_MODULES);
     if (!count) {
-        snprintf(w->last_err, sizeof(w->last_err), "No systems are embedded in this build.");
+        snprintf(w->last_err, sizeof(w->last_err),
+                 "No solar-system modules found. Place at least one system folder inside 'modules\\' beside DeepSky.exe.");
         return false;
     }
+
     FILETIME latest = {0};
-    uint16_t resume = ids[0];
+    unsigned resume_idx = 0u;
     bool found = false;
-    for (unsigned slot = 0; slot < count; ++slot) {
-        w->system_id = ids[slot];
-        bool ok = mount_system(&w->sys, NULL, ids[slot], system_resource(slot), w->last_err, sizeof(w->last_err));
+    for (unsigned i = 0u; i < count; ++i) {
+        if (!mods[i].has_save) continue;
+        char spath[1024];
         bool missing = false;
-        if (ok && !local_save_path(w, false, &missing)) {
-            snprintf(w->last_err, sizeof(w->last_err), "Cannot access the DeepSky v3 save folder in Local AppData.");
-            ok = false;
-        }
-        ds_bin_close(&w->sys.bin);
-        if (!ok) return false;
-        if (missing) continue;
-        wchar_t path[1024];
-        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, w->save_path, -1, path, _countof(path))) return false;
+        if (!module_save_path(mods[i].system_id, mods[i].content_hash, false, spath, sizeof(spath), &missing) || missing)
+            continue;
+        wchar_t path_w[1024];
         WIN32_FILE_ATTRIBUTE_DATA info;
-        if (!GetFileAttributesExW(path, GetFileExInfoStandard, &info)) {
-            if (GetLastError() == ERROR_FILE_NOT_FOUND) continue;
-            snprintf(w->last_err, sizeof(w->last_err), "Cannot inspect the saved journey for system %u.", ids[slot]);
-            return false;
-        }
+        if (!utf8_to_wide_buf(spath, path_w, _countof(path_w)) ||
+            !GetFileAttributesExW(path_w, GetFileExInfoStandard, &info))
+            continue;
         if (!found || CompareFileTime(&info.ftLastWriteTime, &latest) > 0) {
             found = true;
             latest = info.ftLastWriteTime;
-            resume = ids[slot];
+            resume_idx = i;
         }
     }
-    if (found) return ds_world_open(w, NULL, resume, out_focused_hero, out_pos_x, out_pos_y, out_facing);
+    if (found) {
+        return open_world(w, mods[resume_idx].dir, mods[resume_idx].system_id, true, mods[resume_idx].name, NULL,
+                          out_focused_hero, out_pos_x, out_pos_y, out_facing);
+    }
 
-    uint32_t seen = 0;
-    DsWorldCoord hub;
-    for (unsigned slot = 0; slot < count; ++slot) {
+    uint32_t seen = 0u;
+    DsWorldCoord hub = {0};
+    char sel_dir[320] = "";
+    char sel_name[48] = "";
+    for (unsigned i = 0u; i < count; ++i) {
         DsSystemView sys = {0};
-        bool ok = mount_system(&sys, NULL, ids[slot], system_resource(slot), w->last_err, sizeof(w->last_err)) &&
-                  sample_system_hubs(w, &sys, NULL, body_resource(slot), &seen, &hub);
+        char sys_path[512];
+        snprintf(sys_path, sizeof(sys_path), "%s\\system-%03u.bin", mods[i].dir, (unsigned)mods[i].system_id);
+        bool ok = mount_system(&sys, sys_path, mods[i].system_id, w->last_err, sizeof(w->last_err)) &&
+                  sample_system_hubs(w, &sys, mods[i].dir, &seen, &hub,
+                                     sel_dir, sizeof(sel_dir), sel_name, sizeof(sel_name), mods[i].name);
         ds_bin_close(&sys.bin);
         if (!ok) return false;
     }
-    if (!seen) {
-        snprintf(w->last_err, sizeof(w->last_err), "No pre-generated hub rooms in the embedded systems.");
+    if (!seen || !sel_dir[0]) {
+        snprintf(w->last_err, sizeof(w->last_err), "No pre-generated hub rooms in the installed modules.");
         return false;
     }
-    return open_world(w, NULL, hub.system_id, &hub, out_focused_hero, out_pos_x, out_pos_y, out_facing);
+    return open_world(w, sel_dir, hub.system_id, true, sel_name, &hub,
+                      out_focused_hero, out_pos_x, out_pos_y, out_facing);
 }
-
 void ds_world_close(DsWorld *w) {
     release_world(w);
     memset(w, 0, sizeof(*w));
@@ -1184,7 +1589,7 @@ bool ds_world_travel_exit(DsWorld *w, uint32_t exit_idx, char *out_msg, size_t m
     }
     w->vm.vessel.fuel = (int16_t)(w->vm.vessel.fuel - ev.fuel_cost);
     w->vm.world_ticks += ev.travel_ticks;
-    snprintf(out_msg, msg_cap, "Arrived at %s (%s).", w->space_name, w->lex_seg[5]);
+    snprintf(out_msg, msg_cap, "Arrived at %s.", w->loc_code);
     return true;
 }
 
@@ -1217,8 +1622,10 @@ bool ds_world_travel_to_port(DsWorld *w, char *out_msg, size_t msg_cap) {
 
 bool ds_world_refuel(DsWorld *w, char *out_msg, size_t msg_cap) {
     if (!ds_world_at_port(w)) {
-        snprintf(out_msg, msg_cap, "Refuel at the primary hub, site %u, L0, S0.",
-                 w->sys.bodies[w->planet.body_id].primary_hub_site);
+        char port_code[64];
+        ds_world_format_code(w, w->planet.body_id, w->sys.bodies[w->planet.body_id].primary_hub_site,
+                             0u, 0u, true, port_code, sizeof(port_code));
+        snprintf(out_msg, msg_cap, "Refuel at %s.", port_code);
         return false;
     }
     DsVesselState *v = &w->vm.vessel;
@@ -1244,8 +1651,7 @@ bool ds_world_random_drop(DsWorld *w, char *out_msg, size_t msg_cap) {
         const DsSiteRec *st = &w->planet.sites[sid];
         if (st->level_count > 0u && st->danger_tier <= 4u) {
             if (!ds_world_enter(w, w->planet.body_id, sid, 0u, 0u)) return false;
-            snprintf(out_msg, msg_cap, "Random Drop -> %s in %s (%s, Tier %u).",
-                     w->lex_seg[5], w->lex_seg[2], w->lex_seg[3], st->tech_tier);
+            snprintf(out_msg, msg_cap, "Random drop -> %s (Tier %u).", w->loc_code, st->tech_tier);
             return true;
         }
     }
@@ -1416,9 +1822,9 @@ bool ds_world_deduce(DsWorld *w, char *out_msg, size_t msg_cap) {
     }
     unsigned evidence = ds_world_evidence(w);
     if (evidence != 15) {
-        snprintf(out_msg, msg_cap, "Still needed on L%u%s%s%s%s.", lock->level_id,
-                 evidence & 1 ? "" : "  S1 manifest", evidence & 2 ? "" : "  S2 marks",
-                 evidence & 4 ? "" : "  S3 trade roll", evidence & 8 ? "" : "  S4 cache");
+        snprintf(out_msg, msg_cap, "Still needed on F%u:%s%s%s%s.", (unsigned)lock->level_id + 1u,
+                 evidence & 1 ? "" : "  R2 manifest", evidence & 2 ? "" : "  R3 marks",
+                 evidence & 4 ? "" : "  R4 trade roll", evidence & 8 ? "" : "  R5 cache");
         return false;
     }
     uint32_t q = lock->first_query_atom;

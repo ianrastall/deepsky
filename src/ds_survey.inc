@@ -130,7 +130,7 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
         int end = x + sc(g, 54);
         if (end > r) break;
         bool known = ds_world_visited(w, level) != 0, active = level == floor_id;
-        snprintf(text, sizeof(text), "L%u", level);
+        snprintf(text, sizeof(text), "F%u", (unsigned)level + 1u);
         draw_rect(g->dc, x, t, end, t + bar, active ? th->tab_act : known ? th->bg : th->ribbon);
         draw_frame(g->dc, x, t, end, t + bar, active ? th->accent : known ? th->ok : th->border, active ? 2 : 1);
         draw_text_u8(g->dc, g->f_caps,
@@ -144,7 +144,8 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
     unsigned count = 0;
     for (unsigned i = 0; i < n; ++i)
         if (seen & (UINT64_C(1) << i)) ++count;
-    snprintf(text, sizeof(text), "↑ N  ·  L%u/S%u facing %s", w->cur_level->level_id, w->cur_space->space_id,
+    snprintf(text, sizeof(text), "↑ N  ·  F%u / R%u facing %s", (unsigned)w->cur_level->level_id + 1u,
+             (unsigned)w->cur_space->space_id + 1u,
              g_way_names[app->facing & 3]);
     int key_end = r - measure_text_w(g->dc, g->f_keys, text) - pad;
     const char *key = "→ One-way     × Closed     ? Unseen";
@@ -240,8 +241,10 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
         if (!forward && e->to_space != selected) continue;
         if (links < 4) {
             unsigned dir = forward ? e->way : (e->way + 2u) % 4;
-            char other[16] = "?";
-            if (known) snprintf(other, sizeof(other), "S%u", forward ? e->to_space : e->from_space);
+            char other[24] = "?";
+            if (known)
+                snprintf(other, sizeof(other), "F%u / R%u",
+                         (unsigned)floor_id + 1u, (unsigned)(forward ? e->to_space : e->from_space) + 1u);
             snprintf(passages[links], sizeof(passages[links]), "%s  %s  %s   ·   %u sq%s", g_way_names[dir % 7],
                      closed                 ? "×"
                      : !two_way && !forward ? "←"
@@ -267,26 +270,22 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
             int hx=c.x+app->pos_x*(box.right-box.left)/(int)plan_max(1,room->width+1);
             int hy=c.y+app->pos_y*(box.bottom-box.top)/(int)plan_max(1,room->depth+1);
             facing_pointer(g,hx,hy,sc(g,9),app->facing,ds_cardinal_color(app->facing,g->dark_mode));
-            if (roomy)
+            if (roomy) {
+                snprintf(text, sizeof(text), "F%u / R%u", (unsigned)floor_id + 1u, i + 1u);
                 draw_text_u8(g->dc,g->f_caps,color,box.left,box.top,box.right,c.y-sc(g,11),
-                             fmt|DT_CENTER,"Party here");
+                             fmt|DT_CENTER,text);
+            }
             continue;
         }
-        snprintf(text, sizeof(text), "S%u%s", i, hub && roomy ? " · Hub" : "");
-        draw_text_u8(g->dc, roomy ? g->f_body_bold : g->f_caps, color, box.left, roomy ? c.y - line : box.top,
-                     box.right, roomy ? c.y : box.bottom, fmt | DT_CENTER, text);
-        if (roomy) {
-            ds_world_space_label(w, room, text, sizeof(text));
-            int label_width = box.right - box.left - sc(g, 12);
-            const char *label = here ? "Party here" : text;
-            int last = line;
-            UINT word_fmt = fmt | DT_CENTER;
-            if (!here && box.bottom - c.y >= sc(g, 28) && measure_text_w(g->dc, g->f_caps, text) > label_width) {
-                word_fmt = DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL;
-                last = box.bottom - c.y - sc(g, 4);
-            }
-            draw_text_u8(g->dc, g->f_caps, color, box.left + sc(g, 6), c.y, box.right - sc(g, 6), c.y + last,
-                         word_fmt, label);
+        bool full_code = (box.right - box.left) >= sc(g, 58);
+        if (full_code) snprintf(text, sizeof(text), "F%u / R%u", (unsigned)floor_id + 1u, i + 1u);
+        else           snprintf(text, sizeof(text), "R%u", i + 1u);
+        if (hub && roomy) {
+            draw_text_u8(g->dc, g->f_body_bold, color, box.left, c.y - line, box.right, c.y, fmt | DT_CENTER, text);
+            draw_text_u8(g->dc, g->f_caps, color, box.left, c.y, box.right, c.y + line, fmt | DT_CENTER, "Hub");
+        } else {
+            draw_text_u8(g->dc, roomy ? g->f_body_bold : g->f_caps, color, box.left, box.top,
+                         box.right, box.bottom, fmt | DT_CENTER, text);
         }
     }
     t = wide ? detail_top+sc(g,8) : t+rows*pitch+pad/2;
@@ -294,15 +293,17 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
     char name[64];
     ds_world_space_label(w, room, name, sizeof(name));
     bool here = floor_id == w->cur_level->level_id && selected == w->cur_space->space_id;
-    snprintf(text, sizeof(text), "L%u / S%u   %s%s   ·   %u known passage%s%s", floor_id, selected, name,
-             room->space_kind == DS_SPACE_HUB ? " (hub)" : "", links, links == 1 ? "" : "s",
+    snprintf(text, sizeof(text), "%s%s   ·   %u known passage%s%s", name,
+             room->space_kind == DS_SPACE_HUB ? " (Hub)" : "", links, links == 1 ? "" : "s",
              here ? "   ·   Party here" : "");
     if (wide) {
         draw_line(g->dc,detail_left-pad,detail_top,detail_left-pad,b,th->border,1);
         l=detail_left;
         draw_text_u8(g->dc,g->f_h2,th->ink,l,t,r,t+line,fmt,name);
         t+=line;
-        snprintf(text,sizeof(text),"L%u / S%u   ·   %u passage%s",floor_id,selected,links,links==1 ? "" : "s");
+        snprintf(text,sizeof(text),"%s%u passage%s%s",
+                 room->space_kind == DS_SPACE_HUB ? "Hub   ·   " : "",
+                 links,links==1 ? "" : "s",here ? "   ·   Party here" : "");
     }
     draw_rect(g->dc, l, t, r, t + line, th->ribbon);
     draw_text_u8(g->dc, g->f_caps, th->ink, l + pad, t, r - pad, t + line, fmt, text);
@@ -310,15 +311,16 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
     if (w->vm.actor_count > DS_PARTY_SIZE && t + line <= b) {
         const DsHeroState *foe = &w->vm.actors[DS_PARTY_SIZE].base;
         bool pair = w->vm.actor_count > DS_PARTY_SIZE + 1;
-        snprintf(text, sizeof(text), "%s%s%s   ·   %s at S%u   ·   E for details", foe->name, pair ? " and " : "",
+        snprintf(text, sizeof(text), "%s%s%s   ·   %s at %s   ·   E for details", foe->name, pair ? " and " : "",
                  pair ? w->vm.actors[DS_PARTY_SIZE + 1].base.name : "", ds_party_threat(w) ? "Threat" : "Way clear",
-                 w->cur_space->space_id);
+                 w->space_name);
         draw_text_u8(g->dc, g->f_caps, th->accent, l, t, r, t + line, fmt, text);
         t += line;
     }
     if (t + line > b) return;
     if (here && arrival_visible)
-        snprintf(text,sizeof(text),"Entered from S%u   ·   %u/%u rooms visited",app->arrival_room,count,n);
+        snprintf(text,sizeof(text),"Entered from F%u / R%u   ·   %u/%u rooms visited",
+                 (unsigned)floor_id + 1u, (unsigned)app->arrival_room + 1u, count, n);
     else
         snprintf(text,sizeof(text),"%u × %u squares   ·   %u/%u rooms visited",room->width,room->depth,count,n);
     draw_text_u8(g->dc, g->f_caps, th->muted, l, t, r, t + line, fmt, text);

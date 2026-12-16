@@ -63,6 +63,14 @@ extern "C" {
 #define DS_TAG_DSPC DS_FOURCC('D','S','P','C')
 #define DS_TAG_DLAW DS_FOURCC('D','L','A','W')
 #define DS_TAG_DTRM DS_FOURCC('D','T','R','M')
+#define DS_TAG_SIDX DS_FOURCC('S','I','D','X')
+#define DS_TAG_SREF DS_FOURCC('S','R','E','F')
+#define DS_TAG_PTCK DS_FOURCC('P','T','C','K')
+#define DS_TAG_PMET DS_FOURCC('P','M','E','T')
+
+#define DS_HDR_HAS_OVERRIDES   0x01u
+#define DS_HDR_VERIFIED_ACYC   0x02u
+#define DS_HDR_EXPANDED_LINKS  0x04u
 
 /* Pack dice (count, sides, signed flat mod) into one int32_t */
 #define DS_DICE(n, sides, mod) \
@@ -280,6 +288,21 @@ typedef struct {
     uint32_t flags;
 } DsSectionEntry;
 _Static_assert(sizeof(DsSectionEntry) == 32, "DsSectionEntry must be 32 bytes");
+
+/* Three contiguous ranges in SREF per site. The following site's links offset
+ * marks the end of this site's locks. */
+typedef struct {
+    uint32_t links, mechs, locks;
+} DsSiteIndex;
+_Static_assert(sizeof(DsSiteIndex) == 12, "DsSiteIndex must be 12 bytes");
+
+typedef struct {
+    uint32_t locations;
+    uint32_t reachable;
+    uint32_t hubs;
+    uint32_t flags; /* 0x01 = usable launch from primary hub */
+} DsPortMeta;
+_Static_assert(sizeof(DsPortMeta) == 16, "DsPortMeta must be 16 bytes");
 
 typedef struct {
     uint8_t opcode;

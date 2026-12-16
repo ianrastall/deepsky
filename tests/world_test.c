@@ -248,18 +248,23 @@ static void test_stranded_routes(void) {
     uint32_t n;
     DsLinkRec *links = (DsLinkRec *)ds_bin_section(&copy, DS_TAG_LINK, sizeof(DsLinkRec), &n);
     assert(links && n && links[0].from_space == 0 && links[0].to_space == 1);
-    links[0].back_way = 0xff;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (links[i].to_body_id != DS_NONE_U16 || links[i].from_site != 0 || links[i].from_level != 0 ||
+            links[i].to_site != 0 || links[i].to_level != 0) continue;
+        if (links[i].from_space == 1) links[i].init_state = 2;
+        if (links[i].to_space == 1)   links[i].back_way = 0xff;
+    }
     const DsSystemView *sys = &w.sys;
     DsPortRoutes r;
     assert(ds_home_routes(&copy, sys->bodies, sys->body_count, sys->orbits, sys->orbit_count, NULL, 0, &r));
     assert(r.launch && r.reachable < r.locations && r.ticks[1] == UINT32_MAX);
-    free(r.ticks);
-    links[0] = w.planet.links[0];
+    ds_port_routes_free(&r);
+    memcpy(links, w.planet.links, (size_t)n * sizeof(*links));
     for (uint32_t i=0;i<n;++i)
         if (links[i].to_body_id != DS_NONE_U16) links[i].init_state = 2;
     assert(ds_home_routes(&copy, sys->bodies, sys->body_count, sys->orbits, sys->orbit_count, NULL, 0, &r));
     assert(!r.launch && r.reachable == r.locations);
-    free(r.ticks);
+    ds_port_routes_free(&r);
     free(bytes);
 }
 
@@ -350,7 +355,7 @@ static void test_travel(void) {
     int16_t fuel = w.vm.vessel.fuel;
     uint64_t ticks = w.vm.world_ticks;
     const DsSpaceRec *start = w.cur_space;
-    const char *moon = "test world/body-001-silt-moon.bin";
+    const char *moon = "test world/p2.bin";
     assert(rename(moon, "moon.bak") == 0);
     assert(!ds_world_travel_exit(&w, exit_idx, msg, sizeof(msg)));
     assert(w.vm.vessel.fuel == fuel && w.vm.world_ticks == ticks && w.cur_space == start);
@@ -579,7 +584,7 @@ static void test_combat_progression(void) {
     assert(ds_party_combat_step(&w,DS_COMBAT_ENGAGE,msg,sizeof(msg))==DS_COMBAT_NONE && w.vm.actors[0].base.xp==xp);
 }
 
-static void test_embedded_world(void) {
+static void test_external_modules(void) {
     /* Isolate saves even when this test is launched outside the runner. */
     assert(CreateDirectoryW(L"test profile Ω", NULL));
     assert(SetEnvironmentVariableW(L"LOCALAPPDATA", L"test profile Ω"));
@@ -587,25 +592,27 @@ static void test_embedded_world(void) {
     bool mixed_systems = false;
     for (unsigned i = 0; i < 32 && !mixed_systems; ++i) {
         assert(ds_world_open_default(&w, NULL, NULL, NULL, NULL));
-        assert(w.embedded && !w.has_delta_file && w.cur_level && w.cur_space->space_kind == DS_SPACE_HUB);
+        assert(w.use_local_save && !w.has_delta_file && w.cur_level && w.cur_space->space_kind == DS_SPACE_HUB);
         if (i == 0) first_system = w.system_id;
         else mixed_systems = first_system != w.system_id;
         ds_world_close(&w);
     }
     assert(mixed_systems);
     assert(ds_world_open(&w, NULL, 7, NULL, NULL, NULL, NULL));
-    assert(w.embedded && !w.has_delta_file && w.cur_space->space_kind == DS_SPACE_HUB);
-    assert(!w.core.bin.map_handle && !w.sys.bin.map_handle);
+    assert(w.use_local_save && !w.has_delta_file && w.cur_space->space_kind == DS_SPACE_HUB);
+    assert(w.core.bin.map_handle && w.sys.bin.map_handle);
     assert(GetFileAttributesW(L"test profile Ω\\DeepSky v3") == INVALID_FILE_ATTRIBUTES);
     for (uint16_t id = 0; id < 5; ++id) {
         assert(ds_world_enter(&w, id, 0, 0, 0));
-        assert(w.planet.body_id == id && !w.planet.bin.map_handle);
+        assert(w.planet.body_id == id && w.planet.bin.map_handle);
+        assert((w.planet.bin.header->header_flags & DS_HDR_EXPANDED_LINKS) != 0u);
+        assert(!w.planet.owned_links && !w.planet.owned_index && !w.planet.owned_refs);
     }
     test_autonomy();
     test_combat_progression();
-    uint64_t rng=w.vm.rng_state;
-    int hp=w.vm.actors[5].base.hp;
-    uint32_t xp=w.vm.actors[0].base.xp;
+    uint64_t rng = w.vm.rng_state;
+    int hp = w.vm.actors[5].base.hp;
+    uint32_t xp = w.vm.actors[0].base.xp;
     assert(ds_world_save_delta(&w, 2, -1, 3, 1) == DS_BIN_OK);
     assert(strstr(w.save_path, "\\DeepSky v3\\journey-007-"));
     ds_world_close(&w);
@@ -613,37 +620,40 @@ static void test_embedded_world(void) {
     int8_t x, y;
     assert(ds_world_open_default(&w, &hero, &x, &y, &facing) && w.system_id == 7);
     assert(w.has_delta_file && w.planet.body_id == 1 && w.cur_space->space_id == 1);
-    assert(w.vm.rng_state==rng && w.vm.actor_count==7 && w.vm.actors[5].base.hp==hp);
-    assert(w.vm.actors[0].base.xp==xp && w.vm.actors[0].base.level==1);
-    assert(ds_world_visited(&w,0)==3 && ds_world_evidence(&w)==9);
-    assert(ds_world_enter(&w,0,0,0,0) && ds_world_visited(&w,0)==31 && ds_world_visited(&w,1)==1);
-    assert(ds_world_evidence(&w)==15 && ds_world_lock_is_solved(&w,0));
+    assert(w.vm.rng_state == rng && w.vm.actor_count == 7 && w.vm.actors[5].base.hp == hp);
+    assert(w.vm.actors[0].base.xp == xp && w.vm.actors[0].base.level == 1);
+    assert(ds_world_visited(&w, 0) == 3 && ds_world_evidence(&w) == 9);
+    assert(ds_world_enter(&w, 0, 0, 0, 0) && ds_world_visited(&w, 0) == 31 && ds_world_visited(&w, 1) == 1);
+    assert(ds_world_evidence(&w) == 15 && ds_world_lock_is_solved(&w, 0));
     assert(hero == 2 && x == -1 && y == 3 && facing == 1);
-    uint64_t original_manifest=w.sys.bin.header->content_hash;
+    uint64_t original_manifest = w.sys.bin.header->content_hash;
     char original_save[sizeof(w.save_path)];
-    memcpy(original_save,w.save_path,sizeof(original_save));
+    memcpy(original_save, w.save_path, sizeof(original_save));
     ds_world_close(&w);
-    unsigned worlds=0;
-    const uint16_t *ids=ds_world_catalog(&worlds);
-    assert(ids && worlds==4 && ids[0]==7);
-    for(unsigned i=1;i<worlds;++i) {
-        assert(ds_world_open(&w,NULL,ids[i],NULL,NULL,NULL,NULL));
-        assert(!w.has_delta_file && w.sys.bin.header->content_hash!=original_manifest &&
-               strcmp(w.save_path,original_save) && w.cur_space->space_kind == DS_SPACE_HUB);
-        assert(ds_world_enter(&w,4,0,0,0) && !w.planet.bin.map_handle);
-        if (i==1) assert(ds_world_save_delta(&w,1,0,0,2)==DS_BIN_OK);
+
+    DsModuleInfo mods[DS_MAX_MODULES];
+    unsigned worlds = ds_world_scan_modules(mods, DS_MAX_MODULES);
+    assert(worlds >= 2 && mods[0].system_id == 7);
+    for (unsigned i = 1; i < worlds; ++i) {
+        assert(ds_world_open(&w, NULL, mods[i].system_id, NULL, NULL, NULL, NULL));
+        assert(!w.has_delta_file && w.sys.bin.header->content_hash != original_manifest &&
+               strcmp(w.save_path, original_save) && w.cur_space->space_kind == DS_SPACE_HUB);
+        assert(ds_world_enter(&w, 4, 0, 0, 0) && w.planet.bin.map_handle);
+        if (i == 1) {
+            Sleep(25);
+            assert(ds_world_save_delta(&w, 1, 0, 0, 2) == DS_BIN_OK);
+        }
         ds_world_close(&w);
     }
-    assert(ds_world_open_default(&w,&hero,&x,&y,&facing) && w.has_delta_file &&
-           w.system_id == ids[1] && w.planet.body_id==4 && facing==2);
+    assert(ds_world_open_default(&w, &hero, &x, &y, &facing) && w.has_delta_file &&
+           w.system_id == mods[1].system_id && w.planet.body_id == 4 && facing == 2);
     ds_world_close(&w);
-    assert(ds_world_open(&w,NULL,7,&hero,&x,&y,&facing) && w.has_delta_file &&
-           w.planet.body_id==1 && hero==2 && facing==1);
+    assert(ds_world_open(&w, NULL, 7, &hero, &x, &y, &facing) && w.has_delta_file &&
+           w.planet.body_id == 1 && hero == 2 && facing == 1);
     ds_world_close(&w);
 }
-
 int main(void) {
-    test_embedded_world();
+    test_external_modules();
     test_interlocks();
     test_plans();
     test_starts();

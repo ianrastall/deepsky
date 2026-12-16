@@ -289,9 +289,9 @@ static uint64_t win32_unix_utc_now(void) {
  * Win32 MapViewOfFile Zero-Copy Container Reader
  * ========================================================================= */
 
-static int validate_container(DsBinFile *bin);
+static int validate_container(DsBinFile *bin, bool verify_hash);
 
-int ds_bin_open(DsBinFile *bin, const char *path_utf8) {
+static int open_mapped(DsBinFile *bin, const char *path_utf8, bool verify_hash) {
     memset(bin, 0, sizeof(*bin));
     wchar_t *wpath = utf8_to_wide(path_utf8);
     if (!wpath) return DS_BIN_ERR_NOMEM;
@@ -329,25 +329,18 @@ int ds_bin_open(DsBinFile *bin, const char *path_utf8) {
     bin->map_handle  = mh;
     bin->base        = base;
     bin->size        = (size_t)fsize.QuadPart;
-    return validate_container(bin);
+    return validate_container(bin, verify_hash);
 }
 
-/* Windows owns the executable's resource pages for the process lifetime. */
-int ds_bin_open_resource(DsBinFile *bin, uint16_t id) {
-    memset(bin, 0, sizeof(*bin));
-    HRSRC res = FindResourceW(NULL, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)); /* RT_RCDATA */
-    if (!res) return DS_BIN_ERR_NOT_FOUND;
-    DWORD size = SizeofResource(NULL, res);
-    if (size < sizeof(DsFileHeader)) return DS_BIN_ERR_TOO_SMALL;
-    HGLOBAL loaded = LoadResource(NULL, res);
-    const void *data = loaded ? LockResource(loaded) : NULL;
-    if (!data) return DS_BIN_ERR_IO;
-    bin->base = data;
-    bin->size = size;
-    return validate_container(bin);
+int ds_bin_open(DsBinFile *bin, const char *path_utf8) {
+    return open_mapped(bin, path_utf8, true);
 }
 
-static int validate_container(DsBinFile *bin) {
+int ds_bin_open_fast(DsBinFile *bin, const char *path_utf8) {
+    return open_mapped(bin, path_utf8, false);
+}
+
+static int validate_container(DsBinFile *bin, bool verify_hash) {
     const uint8_t *base = bin->base;
     bin->header      = (const DsFileHeader *)base;
 
@@ -372,13 +365,14 @@ static int validate_container(DsBinFile *bin) {
         return DS_BIN_ERR_BAD_SECTION;
     }
 
-    /* Verify XXH64 over everything after DsFileHeader (directory + aligned payloads) */
-    uint64_t actual_hash = ds_hash64(base + sizeof(DsFileHeader),
-                                     bin->size - sizeof(DsFileHeader),
-                                     h->world_seed);
-    if (actual_hash != h->content_hash) {
-        ds_bin_close(bin);
-        return DS_BIN_ERR_BAD_HASH;
+    if (verify_hash) {
+        uint64_t actual_hash = ds_hash64(base + sizeof(DsFileHeader),
+                                         bin->size - sizeof(DsFileHeader),
+                                         h->world_seed);
+        if (actual_hash != h->content_hash) {
+            ds_bin_close(bin);
+            return DS_BIN_ERR_BAD_HASH;
+        }
     }
 
     bin->sections = (const DsSectionEntry *)(base + sizeof(DsFileHeader));
@@ -408,7 +402,6 @@ static int validate_container(DsBinFile *bin) {
     }
     return DS_BIN_OK;
 }
-
 bool ds_bin_matches_planet(const DsBinFile *bin, uint64_t seed, uint16_t system_id, uint16_t body_id) {
     const DsFileHeader *h = bin->header;
     return h && h->file_kind == DS_FILE_PLANET && h->world_seed == seed &&

@@ -6,13 +6,13 @@ param(
     [uint16]$SystemId = 1,
     [string]$OutDir = "",
     [switch]$SkipCompile,
+    [switch]$EngineOnly,
     [string]$BinDir = ""
 )
 
 $ErrorActionPreference = "Stop"
 $Scale = $Scale.ToLowerInvariant()
 
-# Work cleanly whether script is in project root (with .\src\) or inside .\src\ itself
 $RootDir = $PSScriptRoot
 if (Test-Path (Join-Path $RootDir "src\ds_forge.c")) {
     $SrcDir = Join-Path $RootDir "src"
@@ -23,8 +23,9 @@ if (Test-Path (Join-Path $RootDir "src\ds_forge.c")) {
 }
 
 if (-not $BinDir) { $BinDir = Join-Path $RootDir "bin" }
-if (-not $OutDir) { $OutDir = Join-Path $RootDir ("build\sys-{0:D3}" -f $SystemId) }
-New-Item -ItemType Directory -Force -Path $BinDir, $OutDir | Out-Null
+if (-not $OutDir) { $OutDir = Join-Path $BinDir ("modules\s{0}" -f $SystemId) }
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+$BinDir = (Resolve-Path -LiteralPath $BinDir).Path
 
 function Import-MsvcX64Env {
     if (Get-Command cl.exe -ErrorAction SilentlyContinue) { return }
@@ -59,7 +60,7 @@ Install Visual Studio Build Tools with C++ desktop workload, then re-run:
     }
 
     Write-Host "Loading MSVC x64 environment from $vcvars ..." -ForegroundColor DarkCyan
-    $envLines = & cmd.exe /d /s /c "`"$vcvars`" >nul && set"
+    $envLines = & cmd.exe /d /s /c "`"$vcvars`" >nul 2>nul && set"
     if ($LASTEXITCODE -ne 0) { throw "Failed to initialize vcvars64.bat" }
     foreach ($line in $envLines) {
         $eq = $line.IndexOf('=')
@@ -73,7 +74,7 @@ Install Visual Studio Build Tools with C++ desktop workload, then re-run:
 
 if (-not $SkipCompile) {
     Import-MsvcX64Env
-    Write-Host "=== Compiling C17 Win11 x64 Binaries ===" -ForegroundColor Cyan
+    Write-Host "=== Compiling C17 Win11 x64 Engine & Forge ===" -ForegroundColor Cyan
 
     $forgeSrc = @(
         (Join-Path $SrcDir "ds_forge.c"),
@@ -85,8 +86,43 @@ if (-not $SkipCompile) {
     & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /DDS_BIN_WITH_SEED `
         @forgeSrc /Fo:"$BinDir\" /Fe:"$BinDir\deepsky-forge.exe"
     if ($LASTEXITCODE -ne 0) { throw "deepsky-forge.exe build failed" }
+
+    $iconSrc = Join-Path (Split-Path -Parent $SrcDir) 'tools\make_icon.c'
+    $fontDir = Join-Path (Split-Path -Parent $SrcDir) 'third_party\homebrew-fonts'
+    Push-Location -LiteralPath $BinDir
+    try {
+        & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /MT $iconSrc /Fe:make_icon.exe
+        if ($LASTEXITCODE) { throw 'Icon builder compilation failed' }
+        & .\make_icon.exe
+        if ($LASTEXITCODE) { throw 'Icon generation failed' }
+
+        & rc.exe /nologo /i $SrcDir /i $BinDir /i $fontDir /fo DeepSky.res (Join-Path $SrcDir 'deepsky.rc')
+        if ($LASTEXITCODE) { throw 'Windows resource compilation failed' }
+
+        $hudSrc = @(
+            (Join-Path $SrcDir "ds_hud_win32.c"),
+            (Join-Path $SrcDir "ds_wireframe.c"),
+            (Join-Path $SrcDir "ds_room3d.c"),
+            (Join-Path $SrcDir "ds_world.c"),
+            (Join-Path $SrcDir "ds_party.c"),
+            (Join-Path $SrcDir "ds_routes.c"),
+            (Join-Path $SrcDir "ds_bin.c"),
+            (Join-Path $SrcDir "ds_vm.c"),
+            (Join-Path $SrcDir "ds_datalog.c"),
+            (Join-Path $SrcDir "coursetome_seed.c")
+        )
+        & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /MT /DDS_BIN_WITH_SEED /DDS_HUD_MAIN `
+            @hudSrc DeepSky.res user32.lib gdi32.lib opengl32.lib /Fe:DeepSky.exe
+        if ($LASTEXITCODE) { throw 'DeepSky.exe build failed' }
+    } finally {
+        Pop-Location
+    }
+    Write-Host "Engine ready in $BinDir\DeepSky.exe" -ForegroundColor Green
 }
 
+if ($EngineOnly) { return }
+
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $forge  = (Resolve-Path -LiteralPath (Join-Path $BinDir "deepsky-forge.exe")).Path
 $absOut = (Resolve-Path -LiteralPath $OutDir).Path
 
@@ -117,82 +153,11 @@ if ($failed) { throw "Stage 2 failed for $($failed -join ', ')" }
 
 Write-Host "`n=== Stage 3: Cross-Planet Verification & Hash Lock ===" -ForegroundColor Cyan
 & $forge verify-system --dir $absOut --system $SystemId
-if ($LASTEXITCODE -ne 0) { throw "Stage 3 failed" }
+if ($LASTEXITCODE -ne 0) { throw "Stage 3 verification failed" }
 
-Write-Host "`n=== Container Inspection ===" -ForegroundColor Cyan
-foreach ($file in 'core.bin', ("system-{0:D3}.bin" -f $SystemId), 'body-000-homeworld.bin') {
-    & $forge inspect (Join-Path $absOut $file)
-    if ($LASTEXITCODE -ne 0) { throw "Inspection failed for $file" }
+$sharedCore = Join-Path $BinDir "core.bin"
+if (-not (Test-Path -LiteralPath $sharedCore)) {
+    Copy-Item -LiteralPath (Join-Path $absOut "core.bin") -Destination $sharedCore -Force
 }
 
-if ($SkipCompile) {
-    Write-Host "Verified external world in $absOut. Run without -SkipCompile to embed it." -ForegroundColor Green
-    return
-}
-
-Write-Host "=== Stage 4: Standalone game and Windows icon ===" -ForegroundColor Cyan
-$BinDir = (Resolve-Path -LiteralPath $BinDir).Path
-$iconSrc = Join-Path (Split-Path -Parent $SrcDir) 'tools\make_icon.c'
-$extra = @(
-    @{ Id = 2; Seed = '0x454D4245524C414E'; Scale = 'quick' }
-    @{ Id = 3; Seed = '0x544944454D41524B'; Scale = 'standard' }
-    @{ Id = 4; Seed = '0x4641525245414348'; Scale = 'standard' }
-)
-$worldIds = @([int]$SystemId)
-$extraResources = for ($slot = 0; $slot -lt $extra.Count; $slot++) {
-    $spec = $extra[$slot]
-    $id = $spec.Id
-    if ($id -eq $SystemId) { $id += 100 }
-    $worldIds += $id
-    $packDir = Join-Path $absOut ('extra-{0:D3}' -f $id)
-    & $PSCommandPath -SkipCompile -SystemId $id -Scale $spec.Scale -WorldSeed $spec.Seed -BinDir $BinDir -OutDir $packDir | Out-Host
-    # Keep these blocks aligned with DS_EXTRA_WORLD_BASE and DS_EXTRA_WORLD_STRIDE.
-    $first = 1000 + 16 * $slot
-    $files = @(
-        ('system-{0:D3}.bin' -f $id)
-        'body-000-homeworld.bin', 'body-001-silt-moon.bin', 'body-002-cinder-belt.bin'
-        'body-003-hulk-vesper.bin', 'body-004-otherworld.bin'
-    )
-    for ($i=0; $i -lt $files.Count; $i++) {
-        $packFile=(Join-Path $packDir $files[$i]).Replace('\','/')
-        '{0} RCDATA "{1}"' -f ($first+$i),$packFile
-    }
-}
-Push-Location -LiteralPath $BinDir
-try {
-    & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /MT $iconSrc /Fe:make_icon.exe
-    if ($LASTEXITCODE) { throw 'Icon builder compilation failed' }
-    & .\make_icon.exe
-    if ($LASTEXITCODE) { throw 'Icon generation failed' }
-
-    # RC resolves the icon here and the verified pack files in the world directory.
-    @(
-        ('#define DS_SYSTEM_FILE "system-{0:D3}.bin"' -f $SystemId)
-        '#include "deepsky.rc"'
-        ('DS_WORLD_INDEX RCDATA BEGIN {0} END' -f ($worldIds -join ', '))
-        $extraResources
-    ) | Set-Content -LiteralPath 'world.rc' -Encoding ascii
-    $fontDir = Join-Path $RootDir 'third_party\homebrew-fonts'
-    & rc.exe /nologo /i $SrcDir /i $absOut /i $fontDir /fo DeepSky.res world.rc
-    if ($LASTEXITCODE) { throw 'Windows resource compilation failed' }
-
-    $hudSrc = @(
-        (Join-Path $SrcDir "ds_hud_win32.c"),
-        (Join-Path $SrcDir "ds_wireframe.c"),
-        (Join-Path $SrcDir "ds_room3d.c"),
-        (Join-Path $SrcDir "ds_world.c"),
-        (Join-Path $SrcDir "ds_party.c"),
-        (Join-Path $SrcDir "ds_routes.c"),
-        (Join-Path $SrcDir "ds_bin.c"),
-        (Join-Path $SrcDir "ds_vm.c"),
-        (Join-Path $SrcDir "ds_datalog.c"),
-        (Join-Path $SrcDir "coursetome_seed.c")
-    )
-    & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /MT /DDS_BIN_WITH_SEED /DDS_HUD_MAIN `
-        @hudSrc DeepSky.res user32.lib gdi32.lib opengl32.lib /Fe:DeepSky.exe
-    if ($LASTEXITCODE) { throw 'DeepSky.exe build failed' }
-} finally {
-    Pop-Location
-}
-
-Write-Host "Standalone game ready in $BinDir\DeepSky.exe" -ForegroundColor Green
+Write-Host ("`nSolar system module S{0} ready in {1}" -f $SystemId,$absOut) -ForegroundColor Green

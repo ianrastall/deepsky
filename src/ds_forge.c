@@ -47,24 +47,6 @@ static inline uint32_t pick_u32(uint64_t *rng, uint32_t bound) {
     return (bound > 0u) ? (uint32_t)(*rng % (uint64_t)bound) : 0u;
 }
 
-static const char *g_pre[16] = {
-    "Salt", "Grey", "Iron", "Lantern", "Ash", "Tide", "Chain", "Bell",
-    "Cinder", "Chalk", "Brine", "Copper", "Slate", "Pitch", "Vane", "Ochre"
-};
-static const char *g_suf_land[12] = {
-    "March", "Reach", "Wold", "Vale", "Fen", "Downs",
-    "Crag", "Steppe", "Firth", "Moor", "Ward", "Fold"
-};
-static const char *g_suf_sea[8] = {
-    "Strait", "Shoals", "Sound", "Deep", "Bight", "Current", "Drift", "Swell"
-};
-static const char *g_suf_inner[8] = {
-    "Conduit", "Ring", "Seam", "Vault", "Fault", "Sump", "Gallery", "Bore"
-};
-static const char *g_suf_site[12] = {
-    "Keep", "Harbour", "Yard", "Foundry", "Station", "Atoll",
-    "Exchange", "Lock", "Beacon", "Quay", "Well", "Hulk"
-};
 static const char *g_polity_nouns[7] = {
     "Barony", "Charter", "Conclave", "See", "Directorate", "Syndicate", "Commune"
 };
@@ -80,19 +62,6 @@ static const char *g_mark_names[8] = {
     "pale grey slag", "a clean weld", "white soot", "black soot",
     "verdigris scale", "salt crust", "red wax", "oil sheen"
 };
-
-static DsStrRef intern_place_name(DsStrPool *sp, uint64_t seed, uint8_t kind, uint32_t num) {
-    char buf[64];
-    uint64_t r = seed;
-    const char *p = g_pre[pick_u32(&r, 16u)];
-    const char *s = (kind == 1u) ? g_suf_sea[pick_u32(&r, 8u)] :
-                    (kind == 2u) ? g_suf_inner[pick_u32(&r, 8u)] :
-                    (kind == 3u) ? g_suf_site[pick_u32(&r, 12u)] :
-                                   g_suf_land[pick_u32(&r, 12u)];
-    if (num > 0u) snprintf(buf, sizeof(buf), "%s-%s-%u", p, s, num);
-    else          snprintf(buf, sizeof(buf), "%s-%s", p, s);
-    return ds_strpool_intern(sp, buf, 0x01u);
-}
 
 /* =========================================================================
  * Generic Growable Buffer Helper
@@ -175,11 +144,11 @@ static int cmd_plan_system(uint64_t world_seed, uint16_t system_id, const char *
         const char *name; const char *slug;
         uint8_t kind; uint8_t tech; uint16_t au; uint16_t flags;
     } defs[5] = {
-        { "Homeworld",   "body-000-homeworld.bin",   0, 5, 100, 0x07u }, /* Continents + Oceans + InnerEarth */
-        { "Silt-Moon",   "body-001-silt-moon.bin",   1, 6, 102, 0x01u }, /* Tidally locked moon */
-        { "Cinder-Belt", "body-002-cinder-belt.bin", 2, 6, 240, 0x00u }, /* Asteroid wrecks */
-        { "Hulk-Vesper", "body-003-hulk-vesper.bin", 3, 7, 310, 0x00u }, /* Deep-void station */
-        { "Otherworld",  "body-004-otherworld.bin",  0, 7, 480, 0x03u }  /* Outer terrestrial planet */
+        { "P1", "p1.bin", 0, 5, 100, 0x07u }, /* Continents + Oceans + Inner strata */
+        { "P2", "p2.bin", 1, 6, 102, 0x01u }, /* Tidally locked moon */
+        { "P3", "p3.bin", 2, 6, 240, 0x00u }, /* Mineral belt */
+        { "P4", "p4.bin", 3, 7, 310, 0x00u }, /* Orbital station */
+        { "P5", "p5.bin", 0, 7, 480, 0x03u }  /* Outer terrestrial planet */
     };
 
     DsBodyManifest bodies[5];
@@ -198,11 +167,11 @@ static int cmd_plan_system(uint64_t world_seed, uint16_t system_id, const char *
     }
 
     DsOrbitalEdge edges[5] = {
-        { 0u, 0u, 1u, 12u, 2u, 0u, 0u, 0u }, /* Homeworld <-> Silt-Moon */
-        { 1u, 1u, 2u, 28u, 5u, 0u, 1u, 0u }, /* Silt-Moon <-> Cinder-Belt */
-        { 2u, 2u, 3u, 18u, 3u, 0u, 2u, 0u }, /* Cinder-Belt <-> Hulk-Vesper */
-        { 3u, 3u, 4u, 45u, 9u, 1u, 3u, 0x02u }, /* Hulk-Vesper -> Otherworld (Jump Gate) */
-        { 4u, 0u, 2u, 36u, 7u, 0u, 1u, 0u }  /* Direct Homeworld <-> Cinder-Belt */
+        { 0u, 0u, 1u, 12u, 2u, 0u, 0u, 0u },    /* P1 <-> P2 */
+        { 1u, 1u, 2u, 28u, 5u, 0u, 1u, 0u },    /* P2 <-> P3 */
+        { 2u, 2u, 3u, 18u, 3u, 0u, 2u, 0u },    /* P3 <-> P4 */
+        { 3u, 3u, 4u, 45u, 9u, 1u, 3u, 0x02u }, /* P4 -> P5 (Jump Gate) */
+        { 4u, 0u, 2u, 36u, 7u, 0u, 1u, 0u }     /* Direct P1 <-> P3 */
     };
 
     /* Write system plan container */
@@ -221,14 +190,8 @@ static int cmd_plan_system(uint64_t world_seed, uint16_t system_id, const char *
         return 1;
     }
 
-    /* Emit isolated per-body contract files for parallel Stage 2 fan-out */
+    /* Emit isolated per-body contract files carrying the full system manifest for offline route checks */
     for (uint16_t i = 0; i < 5u; ++i) {
-        DsStrPool csp;
-        if (!ds_strpool_init(&csp, 256u)) { ds_strpool_free(&sp); return 1; }
-        DsBodyManifest single = bodies[i];
-        single.name         = ds_strpool_intern(&csp, defs[i].name, 0x01u);
-        single.bin_filename = ds_strpool_intern(&csp, defs[i].slug, 0x00u);
-
         char cpath[640];
         char base_slug[64];
         snprintf(base_slug, sizeof(base_slug), "%s", defs[i].slug);
@@ -238,18 +201,16 @@ static int cmd_plan_system(uint64_t world_seed, uint16_t system_id, const char *
 
         DsBinWriter cw;
         ds_bin_writer_init(&cw);
-        ds_bin_writer_add(&cw, DS_TAG_BODY, sizeof(DsBodyManifest), 1u, &single, 0x01u);
-        ds_bin_writer_add(&cw, DS_TAG_ORBT, sizeof(DsOrbitalEdge),  5u, edges,   0x01u);
-        ds_bin_writer_add_strpool(&cw, &csp);
+        ds_bin_writer_add(&cw, DS_TAG_BODY, sizeof(DsBodyManifest), 5u, bodies, 0x01u);
+        ds_bin_writer_add(&cw, DS_TAG_ORBT, sizeof(DsOrbitalEdge),  5u, edges,  0x01u);
+        ds_bin_writer_add_strpool(&cw, &sp);
         rc = ds_bin_writer_commit(&cw, cpath, DS_FILE_SYSTEM, world_seed, (uint32_t)system_id, (uint32_t)i, 0u);
-        ds_strpool_free(&csp);
         if (rc != DS_BIN_OK) {
             fprintf(stderr, "plan-system: failed writing contract %s\n", cpath);
             ds_strpool_free(&sp);
             return 1;
         }
     }
-
     ds_strpool_free(&sp);
     printf("[Stage 1] Planned system %u (5 bodies, 5 orbital legs) -> %s\n", (unsigned)system_id, plan_path);
     return 0;
@@ -474,14 +435,15 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
     uint32_t bcnt = 0u, ocnt = 0u;
     const DsBodyManifest *bm = (const DsBodyManifest *)ds_bin_section(&cbin, DS_TAG_BODY, sizeof(DsBodyManifest), &bcnt);
     const DsOrbitalEdge  *oe = (const DsOrbitalEdge  *)ds_bin_section(&cbin, DS_TAG_ORBT, sizeof(DsOrbitalEdge),  &ocnt);
-    if (cbin.header->file_kind != DS_FILE_SYSTEM || !bm || bcnt != 1u || !oe ||
-        cbin.header->self_id != bm[0].body_id || cbin.header->parent_id > UINT16_MAX) {
+    if (cbin.header->file_kind != DS_FILE_SYSTEM || !bm || !bcnt || !oe ||
+        cbin.header->self_id >= bcnt || bm[cbin.header->self_id].body_id != cbin.header->self_id ||
+        cbin.header->parent_id > UINT16_MAX) {
         fprintf(stderr, "build-planet: invalid contract %s\n", contract_path);
         ds_bin_close(&cbin);
         return 1;
     }
 
-    DsBodyManifest body = bm[0];
+    DsBodyManifest body = bm[cbin.header->self_id];
     char body_name[64];
     snprintf(body_name, sizeof(body_name), "%s", ds_bin_str(&cbin, body.name, NULL));
     uint64_t world_seed = cbin.header->world_seed;
@@ -507,14 +469,14 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
     VecLock    locks    = {0};
     if (!ds_strpool_init(&sp, 65536u)) { ds_bin_close(&cbin); return 1; }
 
-    /* ---- PASS 1: Macro Strata (Domains), Societies, Factions, Zones, Regions, Sites ---- */
-    struct { const char *name; uint8_t dkind, mode; int8_t z; uint8_t tech; } strata[6] = {
-        { "Westmark",     0, 2,  0, 2 }, /* Continent / Expedition */
-        { "Eastmarch",    0, 2,  0, 3 }, /* Continent / Expedition */
-        { "Overland-Sea", 1, 1,  0, 3 }, /* Ocean / Voyage */
-        { "Underkeep",    0, 0, -1, 2 }, /* Dungeon stratum / Delve */
-        { "Inner-Ocean",  2, 1, -2, 3 }, /* Subterranean sea / Voyage */
-        { "Inner-Earth",  3, 3, -3, 5 }  /* Sci-Fi stratum / Facility */
+    /* ---- PASS 1: Macro Strata (Domains), Societies, Factions, Zones, Countries, Sites ---- */
+    static const struct { uint8_t dkind, mode; int8_t z; uint8_t tech; } strata[6] = {
+        { 0, 2,  0, 2 }, /* Continent / Expedition */
+        { 0, 2,  0, 3 }, /* Continent / Expedition */
+        { 1, 1,  0, 3 }, /* Ocean / Voyage */
+        { 0, 0, -1, 2 }, /* Dungeon stratum / Delve */
+        { 2, 1, -2, 3 }, /* Subterranean sea / Voyage */
+        { 3, 3, -3, 5 }  /* Deep facility / Facility */
     };
     uint32_t dom_count = (body.body_kind == 0u) ? 6u : 2u;
 
@@ -525,7 +487,7 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
         memset(&sr, 0, sizeof(sr));
         char sbuf[64];
         uint8_t pk = (uint8_t)(s % 7u);
-        snprintf(sbuf, sizeof(sbuf), "%s %s", g_pre[pick_u32(&r, 16u)], g_polity_nouns[pk]);
+        snprintf(sbuf, sizeof(sbuf), "%s %u", g_polity_nouns[pk], (unsigned)s + 1u);
         sr.name           = ds_strpool_intern(&sp, sbuf, 0x01u);
         sr.society_id     = s;
         sr.polity_kind    = pk;
@@ -543,7 +505,7 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
 
         DsFactionRec fr;
         memset(&fr, 0, sizeof(fr));
-        snprintf(sbuf, sizeof(sbuf), "Guild of %s", g_pre[(s + 5u) % 16u]);
+        snprintf(sbuf, sizeof(sbuf), "Faction %u", (unsigned)s + 1u);
         fr.name             = ds_strpool_intern(&sp, sbuf, 0x01u);
         fr.faction_id       = s;
         fr.home_society_id  = s;
@@ -559,7 +521,7 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
         { "Pig weight",      "A cast iron pig weighs three stone.",                     DS_LAW_MEASURE,   DS_SCOPE_UNIVERSAL },
         { "Weld slag",       "Sea-coal leaves pale grey slag; charcoal a clean weld.",  DS_LAW_CRAFT,     DS_SCOPE_UNIVERSAL },
         { "Brine and pitch", "Brine strips pine pitch from iron within a shift.",       DS_LAW_MATERIAL,  DS_SCOPE_UNIVERSAL },
-        { "Weighed vote",    "In the Hanging Town a vote is weighed, not counted.",     DS_LAW_CUSTOM,    DS_SCOPE_POLITY    }
+        { "Weighed vote",    "In charter assemblies a vote is weighed, not counted.",   DS_LAW_CUSTOM,    DS_SCOPE_POLITY    }
     };
     for (uint32_t l = 0u; l < 4u; ++l) {
         DsLawRec lw;
@@ -585,8 +547,6 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
         dom.domain_kind    = (body.body_kind == 0u) ? strata[d].dkind : (uint8_t)(d == 0u ? 3u : 4u);
         dom.traversal_mode = (body.body_kind == 0u) ? strata[d].mode  : (uint8_t)(d == 0u ? 3u : 4u);
         dom.stratum_z      = (body.body_kind == 0u) ? strata[d].z     : (int8_t)(d == 0u ? 0 : 1);
-        dom.name           = ds_strpool_intern(&sp, (body.body_kind == 0u) ? strata[d].name
-                                                    : ((d == 0u) ? "Surface-Shell" : "High-Orbit"), 0x01u);
         dom.first_zone     = zones.count;
         dom.zone_count     = cfg.zones_per_domain;
         uint8_t dom_tech   = (body.body_kind == 0u) ? strata[d].tech : body.tech_ceiling;
@@ -599,7 +559,6 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
             zn.zone_id      = zid;
             zn.domain_id    = (uint16_t)d;
             zn.society_id   = (uint16_t)(zid % socs.count);
-            zn.name         = intern_place_name(&sp, zn.seed, (dom.domain_kind == 1u || dom.domain_kind == 2u) ? 1u : (dom.stratum_z < -1 ? 2u : 0u), 0u);
             zn.first_region = regions.count;
             zn.region_count = cfg.regions_per_zone;
             VecZone_push(&zones, &zn);
@@ -616,7 +575,6 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
                 rr.tech_tier          = dom_tech;
                 rr.danger_tier        = (uint8_t)(1u + ((d * 2u + rg) % 10u));
                 rr.traversal_override = 0xFFu;
-                rr.name               = intern_place_name(&sp, rr.seed, (dom.stratum_z < 0) ? 2u : 0u, rg + 1u);
                 VecRegion_push(&regions, &rr);
 
                 uint32_t first_region_site = sites.count;
@@ -642,9 +600,8 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
                     st.danger_tier    = rr.danger_tier;
                     st.lexicon_id     = (dom.stratum_z <= -2) ? (uint8_t)(d % 3u) : 0xFFu;
 
-                    /* Only intern explicit strings on materialized sites; minor sites derive names from seed */
+                    /* Spatial locations are addressed purely by hierarchical code. */
                     if (materialize) {
-                        st.name = intern_place_name(&sp, srng, 3u, sid);
                         st.first_level = levels.count;
                         st.level_count = (uint16_t)cfg.levels_per_mat;
 
@@ -829,39 +786,85 @@ static int cmd_build_planet(const char *contract_path, const char *out_path, con
         }
     }
 
-    /* ---- PASS 4 Commit: Pack all verified tables into aligned planet.bin ---- */
-    DsBinWriter w;
-    ds_bin_writer_init(&w);
-    ds_bin_writer_add(&w, DS_TAG_DOMN, sizeof(DsDomainRec),      domains.count,  domains.data,  0x01u);
-    ds_bin_writer_add(&w, DS_TAG_ZONE, sizeof(DsZoneRec),        zones.count,    zones.data,    0x01u);
-    ds_bin_writer_add(&w, DS_TAG_REGN, sizeof(DsRegionRec),      regions.count,  regions.data,  0x01u);
-    ds_bin_writer_add(&w, DS_TAG_SITE, sizeof(DsSiteRec),        sites.count,    sites.data,    0x01u);
-    ds_bin_writer_add(&w, DS_TAG_LEVL, sizeof(DsLevelRec),       levels.count,   levels.data,   0x01u);
-    ds_bin_writer_add(&w, DS_TAG_SPCE, sizeof(DsSpaceRec),       spaces.count,   spaces.data,   0x01u);
-    ds_bin_writer_add(&w, DS_TAG_LINK, sizeof(DsLinkRec),        links.count,    links.data,    0x01u);
-    ds_bin_writer_add(&w, DS_TAG_SOCI, sizeof(DsSocietyRec),     socs.count,     socs.data,     0x01u);
-    ds_bin_writer_add(&w, DS_TAG_FACT, sizeof(DsFactionRec),     facs.count,     facs.data,     0x01u);
-    ds_bin_writer_add(&w, DS_TAG_MECH, sizeof(DsMechanismRec),   mechs.count,    mechs.data,    0x01u);
-    ds_bin_writer_add(&w, DS_TAG_COND, sizeof(DsConduitEdgeRec), conduits.count, conduits.data, 0x01u);
-    ds_bin_writer_add(&w, DS_TAG_TERM, sizeof(DsTermRec),        terms.count,    terms.data,    0x01u);
-    ds_bin_writer_add(&w, DS_TAG_LAWS, sizeof(DsLawRec),         laws.count,     laws.data,     0x01u);
-    ds_bin_writer_add(&w, DS_TAG_ATOM, sizeof(DsAtomRec),        atoms.count,    atoms.data,    0x00u);
-    ds_bin_writer_add(&w, DS_TAG_RULE, sizeof(DsRuleRec),        rules.count,    rules.data,    0x01u);
-    ds_bin_writer_add(&w, DS_TAG_LOCK, sizeof(DsLockQueryRec),   locks.count,    locks.data,    0x01u);
-    ds_bin_writer_add_strpool(&w, &sp);
+    /* ---- PASS 4 Commit: Expand floor loops, build SIDX/SREF & PMET/PTCK offline ---- */
+    uint32_t exp_link_count = 0u;
+    DsLinkRec *exp_links = ds_expand_floor_links(sites.data, sites.count, levels.data, levels.count,
+                                                 links.data, links.count, &exp_link_count);
+    DsSiteIndex *sidx = NULL;
+    uint32_t *srefs = NULL, sref_count = 0u;
+    DsPortMeta pmet = {0};
+    DsPortRoutes pr = {0};
+    uint32_t ptck_count = 0u;
 
-    rc = ds_bin_writer_commit(&w, out_path, DS_FILE_PLANET, world_seed, system_id, (uint32_t)body.body_id, 0x02u);
+    bool offline_ok = exp_links != NULL &&
+                      ds_build_site_index(sites.count, exp_links, exp_link_count,
+                                          mechs.data, mechs.count, locks.data, locks.count,
+                                          &sidx, &srefs, &sref_count);
+    if (offline_ok && body.body_id == 0u) {
+        offline_ok = ds_compute_port_routes(sites.data, sites.count, levels.data, levels.count,
+                                            spaces.data, spaces.count, exp_links, exp_link_count,
+                                            bm, bcnt, oe, ocnt, NULL, 0u, &pr) &&
+                     pr.launch && pr.hubs && pr.reachable == pr.locations;
+        if (offline_ok) {
+            pmet.locations = pr.locations;
+            pmet.reachable = pr.reachable;
+            pmet.hubs      = pr.hubs;
+            pmet.flags     = pr.launch ? 1u : 0u;
+            ptck_count     = spaces.count + sites.count;
+        }
+    } else if (offline_ok) {
+        pmet.locations = spaces.count;
+        for (uint32_t i = 0u; i < sites.count; ++i)
+            if (!sites.data[i].level_count) ++pmet.locations;
+        pmet.hubs = levels.count;
+    }
+
+    if (!offline_ok) {
+        fprintf(stderr, "build-planet: offline index or port-route verification failed for %s\n", body_name);
+        rc = DS_BIN_ERR_BAD_SECTION;
+    } else {
+        DsBinWriter w;
+        ds_bin_writer_init(&w);
+        ds_bin_writer_add(&w, DS_TAG_DOMN, sizeof(DsDomainRec),      domains.count,  domains.data,  0x01u);
+        ds_bin_writer_add(&w, DS_TAG_ZONE, sizeof(DsZoneRec),        zones.count,    zones.data,    0x01u);
+        ds_bin_writer_add(&w, DS_TAG_REGN, sizeof(DsRegionRec),      regions.count,  regions.data,  0x01u);
+        ds_bin_writer_add(&w, DS_TAG_SITE, sizeof(DsSiteRec),        sites.count,    sites.data,    0x01u);
+        ds_bin_writer_add(&w, DS_TAG_LEVL, sizeof(DsLevelRec),       levels.count,   levels.data,   0x01u);
+        ds_bin_writer_add(&w, DS_TAG_SPCE, sizeof(DsSpaceRec),       spaces.count,   spaces.data,   0x01u);
+        ds_bin_writer_add(&w, DS_TAG_LINK, sizeof(DsLinkRec),        exp_link_count, exp_links,     0x01u);
+        ds_bin_writer_add(&w, DS_TAG_SIDX, sizeof(DsSiteIndex),      sites.count + 1u, sidx,        0x00u);
+        ds_bin_writer_add(&w, DS_TAG_SREF, sizeof(uint32_t),         sref_count,     srefs,         0x00u);
+        ds_bin_writer_add(&w, DS_TAG_PMET, sizeof(DsPortMeta),       1u,             &pmet,         0x00u);
+        if (ptck_count)
+            ds_bin_writer_add(&w, DS_TAG_PTCK, sizeof(uint32_t),     ptck_count,     pr.ticks,      0x00u);
+        ds_bin_writer_add(&w, DS_TAG_SOCI, sizeof(DsSocietyRec),     socs.count,     socs.data,     0x01u);
+        ds_bin_writer_add(&w, DS_TAG_FACT, sizeof(DsFactionRec),     facs.count,     facs.data,     0x01u);
+        ds_bin_writer_add(&w, DS_TAG_MECH, sizeof(DsMechanismRec),   mechs.count,    mechs.data,    0x01u);
+        ds_bin_writer_add(&w, DS_TAG_COND, sizeof(DsConduitEdgeRec), conduits.count, conduits.data, 0x01u);
+        ds_bin_writer_add(&w, DS_TAG_TERM, sizeof(DsTermRec),        terms.count,    terms.data,    0x01u);
+        ds_bin_writer_add(&w, DS_TAG_LAWS, sizeof(DsLawRec),         laws.count,     laws.data,     0x01u);
+        ds_bin_writer_add(&w, DS_TAG_ATOM, sizeof(DsAtomRec),        atoms.count,    atoms.data,    0x00u);
+        ds_bin_writer_add(&w, DS_TAG_RULE, sizeof(DsRuleRec),        rules.count,    rules.data,    0x01u);
+        ds_bin_writer_add(&w, DS_TAG_LOCK, sizeof(DsLockQueryRec),   locks.count,    locks.data,    0x01u);
+        ds_bin_writer_add_strpool(&w, &sp);
+
+        rc = ds_bin_writer_commit(&w, out_path, DS_FILE_PLANET, world_seed, system_id, (uint32_t)body.body_id,
+                                  DS_HDR_VERIFIED_ACYC | DS_HDR_EXPANDED_LINKS);
+    }
 
     ULONGLONG ms = GetTickCount64() - t0;
     if (rc == DS_BIN_OK) {
         printf("[Stage 2] Built %-12s -> %u sites, %u levels, %u spaces, %u links, %u mechs, %u proven mysteries (%llu ms)\n",
-               body_name, sites.count, verified_levels, spaces.count, links.count, mechs.count, verified_mysteries,
+               body_name, sites.count, verified_levels, spaces.count, exp_link_count, mechs.count, verified_mysteries,
                (unsigned long long)ms);
     } else {
         fprintf(stderr, "build-planet: commit failed for %s (rc=%d)\n", out_path, rc);
     }
 
-    VecDomain_free(&domains); VecZone_free(&zones); VecRegion_free(&regions);
+    free(exp_links);
+    free(sidx);
+    free(srefs);
+    ds_port_routes_free(&pr);    VecDomain_free(&domains); VecZone_free(&zones); VecRegion_free(&regions);
     VecSite_free(&sites);     VecLevel_free(&levels); VecSpace_free(&spaces);
     VecLink_free(&links);     VecSociety_free(&socs); VecFaction_free(&facs);
     VecMech_free(&mechs);     VecConduit_free(&conduits);
@@ -928,16 +931,16 @@ static int cmd_verify_system(const char *dir, uint16_t system_id) {
         if (i == 0) {
             DsPortRoutes routes;
             bool valid = ds_home_routes(&bfile, bm, bcnt, oe, ocnt, NULL, 0, &routes);
-            free(routes.ticks);
+            ds_port_routes_free(&routes);
             if (!valid || !routes.launch || !routes.hubs || routes.reachable != routes.locations) {
-                fprintf(stderr, "verify-system: Homeworld needs a usable launch and a route from every location (%u/%u)\n",
+                fprintf(stderr, "verify-system: P1 needs a usable launch and a route from every location (%u/%u)\n",
                         routes.reachable, routes.locations);
                 ds_bin_close(&bfile);
                 free(locked);
                 ds_bin_close(&pbin);
                 return 1;
             }
-            printf("Homeworld: %u hub rooms, %u locations with routes to the spaceport.\n",
+            printf("P1: %u hub rooms, %u locations with routes to the spaceport.\n",
                    routes.hubs, routes.reachable);
         }
         locked[i].expected_hash32 = (uint32_t)(bfile.header->content_hash & 0xFFFFFFFFULL);
@@ -945,7 +948,7 @@ static int cmd_verify_system(const char *dir, uint16_t system_id) {
         ds_bin_close(&bfile);
     }
 
-    /* Check orbital graph connectivity from Body 0 (Homeworld) */
+    /* Check orbital graph connectivity from Body 0 (P1) */
     uint8_t *vis = (uint8_t *)calloc(bcnt, 1u);
     if (!vis) { free(locked); ds_bin_close(&pbin); return 1; }
     vis[0] = 1u;

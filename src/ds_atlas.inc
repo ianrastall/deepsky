@@ -1,5 +1,5 @@
-/* Planet and country views are schematics of the atlas hierarchy. The region
- * view uses the stored site coordinates and the same roads used by travel. */
+/* Planet and zone views are schematics of the S/P/Z/C/D hierarchy. The country
+ * view uses stored site coordinates and the same roads used by travel. */
 static uint32_t atlas_region_start(const DsPlanetView *planet, uint32_t region) {
     uint32_t lo = 0, hi = planet->site_count;
     while (lo < hi) {
@@ -80,7 +80,7 @@ static void draw_planet_atlas(DsHudApp *app,const DsGfx *g,int left,int top,int 
     const DsWorld *w=&app->world;
     const DsPlanetView *p=&w->planet;
     if (!p->domain_count) return;
-    top=atlas_caption(g,left,top,right,w->lex_seg[1],"Planet schematic  ·  Choose a country to open its regional map");
+    top=atlas_caption(g,left,top,right,w->lex_seg[1],"Planet schematic  ·  Choose a zone to open its countries");
     int pad=sc(g,12), gap=sc(g,9), columns=right-left>=sc(g,670) && p->domain_count>1 ? 2 : 1;
     int rows=((int)p->domain_count+columns-1)/columns;
     int width=(right-left-2*pad+gap)/columns, height=(bottom-top-pad+gap)/rows;
@@ -90,13 +90,19 @@ static void draw_planet_atlas(DsHudApp *app,const DsGfx *g,int left,int top,int 
         int edge=x+width-gap;
         draw_rect(g->dc,x,y,edge,y+height-gap,g->th->ribbon);
         draw_frame(g->dc,x,y,edge,y+height-gap,g->th->border,1);
+        unsigned count = (dm->zone_count && dm->first_zone < p->zone_count)
+                       ? (dm->zone_count < p->zone_count - dm->first_zone ? dm->zone_count : p->zone_count - dm->first_zone)
+                       : 0u;
         char title[112];
-        snprintf(title,sizeof(title),"%s  ·  %s",ds_bin_str(&p->bin,dm->name,NULL),
-                 g_mode_lbl[dm->traversal_mode%5u]);
+        if (count > 0u) {
+            snprintf(title,sizeof(title),"Z%u–Z%u  ·  %s",
+                     dm->first_zone + 1u, dm->first_zone + count, g_mode_lbl[dm->traversal_mode%5u]);
+        } else {
+            snprintf(title,sizeof(title),"%s",g_mode_lbl[dm->traversal_mode%5u]);
+        }
         draw_text_u8(g->dc,g->f_table_head,g->th->ink,x+pad,y,edge-pad,y+sc(g,27),
                      DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,title);
-        if (!dm->zone_count || dm->first_zone>=p->zone_count) continue;
-        unsigned count=dm->zone_count < p->zone_count-dm->first_zone ? dm->zone_count : p->zone_count-dm->first_zone;
+        if (!count) continue;
         int cols=count<=4 ? (int)count : ((int)count+1)/2;
         int row_count=((int)count+cols-1)/cols;
         int inner=width-gap-pad*2, row=(height-gap-sc(g,32))/row_count;
@@ -104,7 +110,9 @@ static void draw_planet_atlas(DsHudApp *app,const DsGfx *g,int left,int top,int 
             uint32_t id=dm->first_zone+j;
             int cell_x=x+pad+((int)j%cols)*inner/cols, cell_y=y+sc(g,27)+((int)j/cols)*row;
             RECT box={cell_x,cell_y,x+pad+((int)j%cols+1)*inner/cols-sc(g,4),cell_y+row-sc(g,4)};
-            atlas_box(app,g,box,ds_bin_str(&p->bin,p->zones[id].name,NULL),
+            char zcode[24];
+            snprintf(zcode,sizeof(zcode),"Z%u",id+1u);
+            atlas_box(app,g,box,zcode,
                       w->cur_zone && w->cur_zone->zone_id==id,DS_HIT_ATLAS_COUNTRY,id);
         }
     }
@@ -115,23 +123,26 @@ static void draw_country_atlas(DsHudApp *app,const DsGfx *g,int left,int top,int
     const DsPlanetView *p=&w->planet;
     uint32_t id=atlas_country(app);
     if (id>=p->zone_count) return;
-    const DsZoneRec *country=&p->zones[id];
-    char note[128];
-    const DsSocietyRec *soc=country->society_id<p->society_count ? &p->societies[country->society_id] : NULL;
-    snprintf(note,sizeof(note),"%s  ·  Choose a region to see its roads and sites",
-             soc ? ds_bin_str(&p->bin,soc->name,NULL) : "Country schematic");
-    top=atlas_caption(g,left,top,right,ds_bin_str(&p->bin,country->name,NULL),note);
-    if (!country->region_count || country->first_region>=p->region_count) return;
-    uint32_t count=country->region_count < p->region_count-country->first_region ?
-                   country->region_count : p->region_count-country->first_region;
+    const DsZoneRec *zone=&p->zones[id];
+    char ztitle[24], note[128];
+    snprintf(ztitle,sizeof(ztitle),"Z%u",id+1u);
+    const DsSocietyRec *soc=zone->society_id<p->society_count ? &p->societies[zone->society_id] : NULL;
+    snprintf(note,sizeof(note),"%s  ·  Choose a country to see its roads and sites",
+             soc ? ds_bin_str(&p->bin,soc->name,NULL) : "Zone schematic");
+    top=atlas_caption(g,left,top,right,ztitle,note);
+    if (!zone->region_count || zone->first_region>=p->region_count) return;
+    uint32_t count=zone->region_count < p->region_count-zone->first_region ?
+                   zone->region_count : p->region_count-zone->first_region;
     int pad=sc(g,12), gap=sc(g,8), cols=(right-left>=sc(g,530) && count>2) ? 3 : 2;
     int rows=((int)count+cols-1)/cols, width=(right-left-2*pad+gap)/cols;
     int height=plan_min(sc(g,94),(bottom-top-pad+gap)/rows);
     for (uint32_t j=0;j<count && height>=sc(g,25);++j) {
-        uint32_t region=country->first_region+j;
+        uint32_t region=zone->first_region+j;
         int x=left+pad+(int)j%cols*width, y=top+(int)j/cols*height;
         RECT box={x,y,x+width-gap,y+height-gap};
-        atlas_box(app,g,box,ds_bin_str(&p->bin,p->regions[region].name,NULL),
+        char ccode[24];
+        snprintf(ccode,sizeof(ccode),"Z%uC%u",id+1u,j+1u);
+        atlas_box(app,g,box,ccode,
                   w->cur_site->region_id==region,DS_HIT_ATLAS_REGION,region);
     }
 }
@@ -147,9 +158,13 @@ static void draw_region_atlas(DsHudApp *app,const DsGfx *g,int left,int top,int 
     if (region>=p->region_count) return;
     uint32_t first=atlas_region_start(p,region), end=atlas_region_start(p,region+1);
     if (first>=end) return;
-    char note[128];
-    snprintf(note,sizeof(note),"%u sites  ·  Large marks indicate built sites  ·  Choose a site to inspect it",end-first);
-    top=atlas_caption(g,left,top,right,ds_bin_str(&p->bin,p->regions[region].name,NULL),note);
+    uint32_t zid = p->regions[region].zone_id;
+    uint32_t c_num = (zid < p->zone_count && region >= p->zones[zid].first_region)
+                   ? (region - p->zones[zid].first_region + 1u) : (region + 1u);
+    char ctitle[32], note[128];
+    snprintf(ctitle,sizeof(ctitle),"Z%uC%u",zid+1u,c_num);
+    snprintf(note,sizeof(note),"%u sites  ·  Large marks indicate built dungeons  ·  Choose a site to inspect it",end-first);
+    top=atlas_caption(g,left,top,right,ctitle,note);
     chart_grid(g,left+sc(g,10),top,right-sc(g,10),bottom-sc(g,10));
     const DsSiteRec *initial=&p->sites[first];
     int min_x=initial->map_x,max_x=min_x,min_y=initial->map_y,max_y=min_y;
@@ -200,8 +215,8 @@ static void draw_region_atlas(DsHudApp *app,const DsGfx *g,int left,int top,int 
         COLORREF ink=here || hovered ? g->th->accent : g->th->muted;
         int l=plan_max(left+pad,a.x-half), right_edge=plan_min(right-pad,a.x+half);
         if (base-head<top || base>=bottom) continue;
-        char name[64];
-        ds_world_site_label(w,i,name,sizeof(name));
+        char name[32];
+        snprintf(name,sizeof(name),"D%u",i-first+1u);
         draw_line(g->dc,a.x,stem_from,a.x,stem_to,g->th->border,1);
         draw_rect(g->dc,l,base-head,right_edge,base,g->th->bg_alt);
         draw_text_u8(g->dc,g->f_caps,ink,l,base-head,right_edge,base,

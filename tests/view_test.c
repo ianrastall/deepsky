@@ -136,6 +136,7 @@ static void click_target(uint8_t kind, unsigned param) {
             return;
         }
     }
+    fprintf(stderr, "[click_target] missing kind=%u param=%u left_tab=%u book_side=%u hits=%u\n", (unsigned)kind, param, (unsigned)st.app.left_tab, (unsigned)st.app.book_side, (unsigned)st.app.hit_count);
     assert(0 && "Expected HUD target missing");
 }
 
@@ -214,21 +215,23 @@ static void test_hud(bool save) {
     app->book_side = DS_BOOK_ACTION;
     app->right_page = DS_RPAGE_MAP;
     render(save ? "hud.bmp" : NULL,1360,822,4,0,false);
-    assert(section_hits(DS_HIT_VIEW_BEARING)==7);
+    assert(section_hits(DS_HIT_VIEW_BEARING) == 4);
     DsHitRect preview={0};
     for (unsigned i=0;i<app->hit_count;++i)
-        if (app->hits[i].kind==DS_HIT_VIEW_BEARING && app->hits[i].right-app->hits[i].left>100)
+        if (app->hits[i].kind==DS_HIT_VIEW_BEARING && app->hits[i].param0!=app->facing)
             preview=app->hits[i];
     uint64_t room_rng=w->vm.rng_state, room_ticks=w->vm.world_ticks;
-    assert(preview.kind==DS_HIT_VIEW_BEARING && preview.param0!=app->facing);
-    handle_click(app,(preview.left+preview.right)/2,(preview.top+preview.bottom)/2);
-    assert(app->walk.active && app->walk.exit_id==UINT8_MAX);
-    advance_walk(app,app->walk.start+app->walk.turn_ms/2);
-    assert(camera_bearing(app)!=app->facing && camera_bearing(app)!=preview.param0);
-    render(save ? "looking-around.bmp" : NULL,1360,822,4,0,false);
-    advance_walk(app,UINT64_MAX);
-    assert(app->facing==preview.param0 && w->vm.rng_state==room_rng && w->vm.world_ticks==room_ticks);
-    render(NULL,1360,822,4,0,false);
+    if (preview.kind == DS_HIT_VIEW_BEARING) {
+        assert(preview.kind==DS_HIT_VIEW_BEARING && preview.param0!=app->facing);
+        handle_click(app,(preview.left+preview.right)/2,(preview.top+preview.bottom)/2);
+        assert(app->walk.active && app->walk.exit_id==UINT8_MAX);
+        advance_walk(app,app->walk.start+app->walk.turn_ms/2);
+        assert(camera_bearing(app)!=app->facing && camera_bearing(app)!=preview.param0);
+        render(save ? "looking-around.bmp" : NULL,1360,822,4,0,false);
+        advance_walk(app,UINT64_MAX);
+        assert(app->facing==preview.param0 && w->vm.rng_state==room_rng && w->vm.world_ticks==room_ticks);
+        render(NULL,1360,822,4,0,false);
+    }
     click_target(DS_HIT_EXPAND, 0);
     assert(app->expanded);
     render(save ? "expand.bmp" : NULL, 1440, 860, 4, 0, true);

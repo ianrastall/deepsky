@@ -1,7 +1,14 @@
-/* Shared by verify-system and live Homeworld travel. */
+/* Shared by offline forge, verify-system and live P1 port travel. */
 #include "ds_routes.h"
 #include <stdlib.h>
 #include <string.h>
+
+void ds_port_routes_free(DsPortRoutes *r) {
+    if (!r) return;
+    free(r->owned_ticks);
+    r->ticks = NULL;
+    r->owned_ticks = NULL;
+}
 
 /* Each number is the cell of a room, in reading order across three rows.
  * The first cell is a central hub with all four neighbors. Consecutive
@@ -38,15 +45,9 @@ static unsigned bearing(unsigned a, unsigned b, unsigned cols) {
     return 4;
 }
 
-/* The packed LINK table is the guaranteed path through every floor. Expand
- * it from the level seeds when mounting, keeping the original link IDs and
- * world hash intact for existing journeys. Only expand a generated chain,
- * never add a bypass to a custom floor with its own passages. */
-DsLinkRec *ds_floor_links(const DsBinFile *bin, uint32_t *count) {
-    uint32_t ns, nl, ne;
-    const DsSiteRec *sites = ds_bin_section(bin, DS_TAG_SITE, sizeof(DsSiteRec), &ns);
-    const DsLevelRec *levels = ds_bin_section(bin, DS_TAG_LEVL, sizeof(DsLevelRec), &nl);
-    const DsLinkRec *raw = ds_bin_section(bin, DS_TAG_LINK, sizeof(DsLinkRec), &ne);
+DsLinkRec *ds_expand_floor_links(const DsSiteRec *sites, uint32_t ns,
+                                 const DsLevelRec *levels, uint32_t nl,
+                                 const DsLinkRec *raw, uint32_t ne, uint32_t *count) {
     if (!sites || !levels || !raw || !ne || !nl) return NULL;
     uint32_t *first = calloc(nl, sizeof(*first));
     if (!first) return NULL;
@@ -73,7 +74,7 @@ DsLinkRec *ds_floor_links(const DsBinFile *bin, uint32_t *count) {
         free(first);
         return NULL;
     }
-    memcpy(links, raw, ne * sizeof(*links));
+    memcpy(links, raw, (size_t)ne * sizeof(*links));
     uint32_t used = ne;
     for (uint32_t i = 0; i < nl; ++i) {
         const DsLevelRec *l = &levels[i];
@@ -127,6 +128,91 @@ DsLinkRec *ds_floor_links(const DsBinFile *bin, uint32_t *count) {
     return links;
 }
 
+DsLinkRec *ds_floor_links(const DsBinFile *bin, uint32_t *count) {
+    uint32_t ns, nl, ne;
+    const DsSiteRec *sites = ds_bin_section(bin, DS_TAG_SITE, sizeof(DsSiteRec), &ns);
+    const DsLevelRec *levels = ds_bin_section(bin, DS_TAG_LEVL, sizeof(DsLevelRec), &nl);
+    const DsLinkRec *raw = ds_bin_section(bin, DS_TAG_LINK, sizeof(DsLinkRec), &ne);
+    if (!sites || !levels || !raw || !ne || !nl) return NULL;
+    if (bin->header && (bin->header->header_flags & DS_HDR_EXPANDED_LINKS)) {
+        DsLinkRec *copy = malloc((size_t)ne * sizeof(*copy));
+        if (!copy) return NULL;
+        memcpy(copy, raw, (size_t)ne * sizeof(*copy));
+        *count = ne;
+        return copy;
+    }
+    return ds_expand_floor_links(sites, ns, levels, nl, raw, ne, count);
+}
+
+static bool index_reverse_link(const DsLinkRec *link) {
+    return link->to_body_id == DS_NONE_U16 && link->back_way != 0xFFu &&
+           link->to_site != link->from_site;
+}
+
+bool ds_build_site_index(uint32_t site_count,
+                         const DsLinkRec *links, uint32_t link_count,
+                         const DsMechanismRec *mechs, uint32_t mech_count,
+                         const DsLockQueryRec *locks, uint32_t lock_count,
+                         DsSiteIndex **out_index, uint32_t **out_refs, uint32_t *out_ref_count) {
+    *out_index = NULL;
+    *out_refs = NULL;
+    if (out_ref_count) *out_ref_count = 0u;
+    if (!site_count) return false;
+
+    uint64_t total = (uint64_t)link_count + mech_count + lock_count;
+    DsSiteIndex *idx = calloc((size_t)site_count + 1u, sizeof(*idx));
+    if (!idx) return false;
+
+    for (uint32_t i = 0u; i < link_count; ++i) {
+        const DsLinkRec *lk = &links[i];
+        if (lk->from_site >= site_count ||
+            (lk->to_body_id == DS_NONE_U16 && lk->to_site >= site_count)) {
+            free(idx);
+            return false;
+        }
+        idx[lk->from_site].links++;
+        if (index_reverse_link(lk)) {
+            idx[lk->to_site].links++;
+            ++total;
+        }
+    }
+    for (uint32_t i = 0u; i < mech_count; ++i) {
+        if (mechs[i].site_id >= site_count) { free(idx); return false; }
+        idx[mechs[i].site_id].mechs++;
+    }
+    for (uint32_t i = 0u; i < lock_count; ++i) {
+        if (locks[i].site_id >= site_count) { free(idx); return false; }
+        idx[locks[i].site_id].locks++;
+    }
+    if (total > UINT32_MAX) { free(idx); return false; }
+
+    uint32_t *refs = total ? malloc((size_t)total * sizeof(*refs)) : NULL;
+    if (total && !refs) { free(idx); return false; }
+
+    uint32_t cursor = 0u;
+    for (uint32_t i = 0u; i < site_count; ++i) {
+        cursor = (idx[i].links += cursor);
+        cursor = (idx[i].mechs += cursor);
+        cursor = (idx[i].locks += cursor);
+    }
+    idx[site_count].links = cursor;
+
+    for (uint32_t i = link_count; i-- > 0u;) {
+        const DsLinkRec *lk = &links[i];
+        refs[--idx[lk->from_site].links] = i;
+        if (index_reverse_link(lk)) refs[--idx[lk->to_site].links] = i;
+    }
+    for (uint32_t i = mech_count; i-- > 0u;)
+        refs[--idx[mechs[i].site_id].mechs] = i;
+    for (uint32_t i = lock_count; i-- > 0u;)
+        refs[--idx[locks[i].site_id].locks] = i;
+
+    *out_index = idx;
+    *out_refs = refs;
+    if (out_ref_count) *out_ref_count = (uint32_t)total;
+    return true;
+}
+
 const DsOrbitalEdge *ds_orbit_between(const DsOrbitalEdge *edges, uint32_t count, uint16_t from, uint16_t to) {
     for (uint32_t i = 0; i < count; ++i) {
         const DsOrbitalEdge *e = &edges[i];
@@ -157,25 +243,24 @@ typedef struct {
     uint8_t cost;
 } Incoming;
 
-/* Walk incoming edges from the actual launch port. Reaching a room in this
- * traversal proves that the player can get OUT of it, including one-way links. */
-bool ds_home_routes(const DsBinFile *bin, const DsBodyManifest *bodies, uint32_t body_count,
-                    const DsOrbitalEdge *orbits, uint32_t orbit_count, const DsLinkStateEntry *changes,
-                    uint32_t change_count, DsPortRoutes *out) {
+bool ds_compute_port_routes(const DsSiteRec *sites, uint32_t site_count,
+                            const DsLevelRec *levels, uint32_t level_count,
+                            const DsSpaceRec *rooms, uint32_t space_count,
+                            const DsLinkRec *links, uint32_t link_count,
+                            const DsBodyManifest *bodies, uint32_t body_count,
+                            const DsOrbitalEdge *orbits, uint32_t orbit_count,
+                            const DsLinkStateEntry *changes, uint32_t change_count,
+                            DsPortRoutes *out) {
     *out = (DsPortRoutes){0};
-    Layout p;
-    uint32_t nl, ne;
-    p.sites = ds_bin_section(bin, DS_TAG_SITE, sizeof(DsSiteRec), &p.site_count);
-    p.levels = ds_bin_section(bin, DS_TAG_LEVL, sizeof(DsLevelRec), &nl);
-    const DsSpaceRec *rooms = ds_bin_section(bin, DS_TAG_SPCE, sizeof(DsSpaceRec), &p.space_count);
-    if (!p.sites || !p.levels || !rooms || !body_count ||
-        p.site_count > UINT32_MAX - p.space_count)
+    if (!sites || !levels || !rooms || !links || !body_count ||
+        site_count > UINT32_MAX - space_count)
         return false;
 
+    Layout p = {sites, levels, site_count, space_count};
     uint32_t locations = p.space_count;
     for (uint32_t i = 0; i < p.site_count; ++i) {
         const DsSiteRec *s = &p.sites[i];
-        if (s->site_id != i || s->first_level > nl || s->level_count > nl - s->first_level) return false;
+        if (s->site_id != i || s->first_level > level_count || s->level_count > level_count - s->first_level) return false;
         if (!s->level_count)
             ++locations;
         for (uint32_t j = 0; j < s->level_count; ++j) {
@@ -195,25 +280,23 @@ bool ds_home_routes(const DsBinFile *bin, const DsBodyManifest *bodies, uint32_t
     uint32_t port = node(&p, bodies[0].primary_hub_site, 0, 0);
     if (port >= p.space_count) return false;
 
-    DsLinkRec *links = ds_floor_links(bin,&ne);
-    if (!links) return false;
     uint32_t n = p.space_count + p.site_count;
     uint32_t *head = malloc((size_t)n * sizeof(*head)), *queue = malloc((size_t)n * sizeof(*queue));
     uint32_t *ticks = malloc((size_t)n * sizeof(*ticks));
-    Incoming *arcs = malloc(2ull * ne * sizeof(*arcs));
-    uint8_t *state = malloc(ne), *degree = calloc(n, 1);
+    Incoming *arcs = malloc(2ull * link_count * sizeof(*arcs));
+    uint8_t *state = malloc(link_count), *degree = calloc(n, 1);
     bool ok = false;
     if (!head || !queue || !ticks || !arcs || !state || !degree) goto done;
     memset(head, 0xff, (size_t)n * sizeof(*head));
     memset(ticks, 0xff, (size_t)n * sizeof(*ticks));
-    for (uint32_t i = 0; i < ne; ++i) state[i] = links[i].init_state;
+    for (uint32_t i = 0; i < link_count; ++i) state[i] = links[i].init_state;
     for (uint32_t i = change_count; i-- > 0;) {
         const DsLinkStateEntry *m = &changes[i];
-        if (m->body_id == 0 && m->link_id < ne) state[m->link_id] = m->state;
+        if (m->body_id == 0 && m->link_id < link_count) state[m->link_id] = m->state;
     }
 
     uint32_t used = 0;
-    for (uint32_t i = 0; i < ne; ++i) {
+    for (uint32_t i = 0; i < link_count; ++i) {
         const DsLinkRec *e = &links[i];
         uint32_t a = node(&p, e->from_site, e->from_level, e->from_space);
         if (e->link_id != i || a == UINT32_MAX || ++degree[a] > DS_WORLD_MAX_EXITS) goto done;
@@ -252,17 +335,42 @@ bool ds_home_routes(const DsBinFile *bin, const DsBodyManifest *bodies, uint32_t
             queue[tail++] = u;
         }
     }
+    out->owned_ticks = ticks;
     out->ticks = ticks;
     out->locations = locations;
     out->reachable = tail;
     ok = true;
 done:
-    free(links);
     free(head);
     free(arcs);
     free(queue);
     free(state);
     free(degree);
     if (!ok) free(ticks);
+    return ok;
+}
+
+bool ds_home_routes(const DsBinFile *bin, const DsBodyManifest *bodies, uint32_t body_count,
+                    const DsOrbitalEdge *orbits, uint32_t orbit_count, const DsLinkStateEntry *changes,
+                    uint32_t change_count, DsPortRoutes *out) {
+    *out = (DsPortRoutes){0};
+    uint32_t ns, nl, np, ne;
+    const DsSiteRec *sites = ds_bin_section(bin, DS_TAG_SITE, sizeof(DsSiteRec), &ns);
+    const DsLevelRec *levels = ds_bin_section(bin, DS_TAG_LEVL, sizeof(DsLevelRec), &nl);
+    const DsSpaceRec *rooms = ds_bin_section(bin, DS_TAG_SPCE, sizeof(DsSpaceRec), &np);
+    if (!sites || !levels || !rooms) return false;
+
+    DsLinkRec *expanded = NULL;
+    const DsLinkRec *links = NULL;
+    if (bin->header && (bin->header->header_flags & DS_HDR_EXPANDED_LINKS)) {
+        links = ds_bin_section(bin, DS_TAG_LINK, sizeof(DsLinkRec), &ne);
+    } else {
+        expanded = ds_floor_links(bin, &ne);
+        links = expanded;
+    }
+    if (!links) return false;
+    bool ok = ds_compute_port_routes(sites, ns, levels, nl, rooms, np, links, ne,
+                                     bodies, body_count, orbits, orbit_count, changes, change_count, out);
+    free(expanded);
     return ok;
 }
