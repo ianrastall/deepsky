@@ -1,10 +1,15 @@
 # DeepSky v3
 
+> [!WARNING]
+> **Alpha Software:** DeepSky v3 is still in active development and is not yet fully realized. Expect rough edges, evolving mechanics, and ongoing interface changes—please treat this project as an **alpha**.
+
+![DeepSky v3 Home HUD in Parchment theme](docs/home-light.png)
+
 The root build script compiles the C17 sources in `src/` for Windows x64. The local Git tag `before-consolidation` preserves both original source trees. Generated worlds, journeys, and native build products stay outside version control.
 
 ## Play on Windows x64
 
-Download **DeepSky-v3.2.0-win-x64.zip** from [the latest release](https://github.com/ianrastall/deepsky/releases/latest), extract the folder anywhere, and open **DeepSky.exe**. The archive includes the executable (with embedded book typefaces, room geometry, and Windows icon), `core.bin`, and four pre-built solar-system modules (`modules\s1`–`s4`, five bodies `P1`–`P5` apiece) mounted directly via zero-copy file mapping.
+Download **DeepSky-v3.3.0-win-x64.zip** from [the latest release](https://github.com/ianrastall/deepsky/releases/latest), extract the folder anywhere, and open **DeepSky.exe**. The archive includes the executable (with embedded book typefaces, room geometry, and Windows icon), `core.bin`, and four pre-built solar-system modules (`modules\s1`–`s4`, five bodies `P1`–`P5` apiece) mounted directly via zero-copy file mapping.
 
 The game opens your most recently saved journey, or starts fresh at a random hub across installed modules (`S1`–`S4`). Press **F8** or open **Records → Worlds** to choose a system directly. Each system has its own journey. Switching systems saves the open journey before loading the next one.
 
@@ -48,7 +53,9 @@ On a fresh launch, every pre-generated hub room in the four systems has an equal
 
 All locations use 1-based hierarchical codes: `S#P#Z#C#D#F#R#` (System, Planet, Zone, Country, Dungeon/Site, Floor, Room; unbuilt surface sites omit `F#R#`). The masthead displays `S# / P#`, the breadcrumb shows `Z#C#D#` without repeating the masthead or page title, and each room inside a dungeon is titled `F# / R#`.
 
-The game opens in **Explore → Home**. A compact perspective view with a turning compass sits beside the floor's route chips, live floor survey, local dispatch brief, and **Next Focus [Enter]** action strip. Click a point on the compass or press **← / →** to turn in place. **Space** enlarges the forward view and keeps the routes at the bottom. Clues, mechanisms, gates, and dispatch leads appear above the room when present. Selecting one opens its notes.
+The game opens in **Explore → Home**. A large perspective view with a turning compass sits above the floor's route chips, beside the local dispatch brief, live floor survey, **Actions [1–4]** strip, and **Next Focus [Enter]** bar. Click a point on the compass or press **← / →** to turn in place. **Space** enlarges the forward view and keeps the routes at the bottom. When a room contains a clue, mechanism, unsolved mystery gate, or ready dispatch locker, the top banner highlights with a direct one-click action button so you won't run past it.
+
+![DeepSky v3 Home HUD in Dark theme](docs/home-dark.png)
 
 Door trim matches the compass, with one inlay for north, two for east, three for south and four for west. Geometry changes with the location, room type, exits and room conditions. Drawing the scene leaves the simulation's random sequence intact.
 
