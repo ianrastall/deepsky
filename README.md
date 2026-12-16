@@ -49,8 +49,6 @@ Use `-SkipCompile` to generate external module files with an existing forge exec
 
 On a fresh launch, every pre-generated hub room in the four systems has an equal chance. That includes every body and both floors. Opening a world directly with **F8**, `--world`, or a world folder uses the hubs in that system. A saved journey resumes at its recorded location. To try another start without affecting an existing save, use a separate world directory as shown above.
 
-![A surveyed dungeon floor with four hub exits, loops and a one-way shortcut](docs/survey.png)
-
 All locations use 1-based hierarchical codes: `S#P#Z#C#D#F#R#` (System, Planet, Zone, Country, Dungeon/Site, Floor, Room; unbuilt surface sites omit `F#R#`). The masthead displays `S# / P#`, the breadcrumb shows `Z#C#D#` without repeating the masthead or page title, and each room inside a dungeon is titled `F# / R#`.
 
 The game opens in **Explore → Home**. A large perspective view with a turning compass sits above the floor's route chips, beside the local dispatch brief, live floor survey, **Actions [1–4]** strip, and **Next Focus [Enter]** bar. Click a point on the compass or press **← / →** to turn in place. **Space** enlarges the forward view and keeps the routes at the bottom. When a room contains a clue, mechanism, unsolved mystery gate, or ready dispatch locker, the top banner highlights with a direct one-click action button so you won't run past it.
