@@ -1,33 +1,106 @@
 /* Map browsing is independent of the camera and of the live route list. */
-static void arrow_tip(const DsGfx *g, POINT from, POINT to, int r, COLORREF color) {
-    double dx = to.x - from.x, dy = to.y - from.y;
-    double length = hypot(dx, dy);
-    if (length < 2 * r + 4) return;
-    dx /= length;
-    dy /= length;
-    int x = to.x - (int)lround(dx * (r + 2)), y = to.y - (int)lround(dy * (r + 2));
-    double size = fmin(sc(g, 7), (length - 2 * r - 4) * .35);
-    for (int sign = -1; sign <= 1; sign += 2)
-        draw_line(g->dc, x, y, x - (int)lround(size * (dx + sign * dy * .65)),
-                  y - (int)lround(size * (dy - sign * dx * .65)), color, 2);
+static int plan_min(int a, int b) {
+    return a < b ? a : b;
+}
+static int plan_max(int a, int b) {
+    return a > b ? a : b;
 }
 
-static void map_node(const DsGfx *g, POINT center, int r, bool hub, COLORREF fill, COLORREF edge, int weight) {
-    int x = center.x, y = center.y;
-    if (!hub) {
-        draw_rect(g->dc, x - r, y - r, x + r, y + r, fill);
-        draw_frame(g->dc, x - r, y - r, x + r, y + r, edge, weight);
-        return;
+static void facing_pointer(const DsGfx *g, int x, int y, int radius, unsigned facing, COLORREF color) {
+    int dx = grid_dx[facing & 3], dy = grid_dy[facing & 3];
+    draw_line(g->dc, x - dx * radius / 2, y - dy * radius / 2, x + dx * radius, y + dy * radius, color, 2);
+    for (int side = -1; side <= 1; side += 2)
+        draw_line(g->dc, x + dx * radius, y + dy * radius, x + side * dy * radius / 2, y - side * dx * radius / 2,
+                  color, 2);
+}
+
+static void map_compass(const DsGfx *g, int x, int y, unsigned facing) {
+    static const char *directions[] = {"N", "E", "S", "W"};
+    facing &= 3;
+    int arm = sc(g, 22), text = sc(g, 34), box = sc(g, 9), inset = sc(g, 8);
+    COLORREF bearing_color = ds_cardinal_color(facing, g->dark_mode);
+    for (unsigned i = 0; i < 4; ++i) {
+        unsigned next = (i + 1) & 3;
+        int dx = grid_dx[i], dy = grid_dy[i], sx = grid_dx[next], sy = grid_dy[next];
+        int ax = x + dx * arm, ay = y + dy * arm;
+        int bx = x + (dx + sx) * inset, by = y + (dy + sy) * inset;
+        draw_line(g->dc, ax, ay, bx, by, g->th->muted, 1);
+        draw_line(g->dc, bx, by, x + sx * arm, y + sy * arm, g->th->muted, 1);
+        int tx = x + dx * text, ty = y + dy * text;
+        draw_text_u8(g->dc, g->f_table_head, ds_cardinal_color(i, g->dark_mode), tx - box, ty - box, tx + box,
+                     ty + box, DT_SINGLELINE | DT_CENTER | DT_VCENTER, directions[i]);
+        if (i == facing)
+            draw_line(g->dc, tx - box, ty + box, tx + box, ty + box, bearing_color, 2);
     }
-    POINT corners[] = {{x, y - r}, {x + r, y}, {x, y + r}, {x - r, y}};
-    HPEN pen = CreatePen(PS_SOLID, weight, edge);
-    HBRUSH brush = CreateSolidBrush(fill);
-    HGDIOBJ old_pen = SelectObject(g->dc, pen), old_brush = SelectObject(g->dc, brush);
-    Polygon(g->dc, corners, 4);
-    SelectObject(g->dc, old_pen);
-    SelectObject(g->dc, old_brush);
-    DeleteObject(pen);
-    DeleteObject(brush);
+    facing_pointer(g, x, y, arm - sc(g, 3), facing, bearing_color);
+    char label[24];
+    snprintf(label, sizeof(label), "Facing %s", g_way_names[facing]);
+    draw_text_u8(g->dc, g->f_caps, bearing_color, x - sc(g, 49), y + sc(g, 45), x + sc(g, 49), y + sc(g, 65),
+                 DT_SINGLELINE | DT_CENTER | DT_VCENTER, label);
+}
+static void passage_chevron(const DsGfx *g, POINT from, POINT to, COLORREF color) {
+    int dx = to.x - from.x, dy = to.y - from.y;
+    float length = hypotf((float)dx, (float)dy);
+    if (length < sc(g, 10)) return;
+    float ux = dx / length, uy = dy / length;
+    int x = (from.x + to.x) / 2, y = (from.y + to.y) / 2, size = sc(g, 6);
+    for (int sign = -1; sign <= 1; sign += 2)
+        draw_line(g->dc, x, y, x - (int)lroundf(size * (ux + sign * uy)), y - (int)lroundf(size * (uy - sign * ux)),
+                  color, 2);
+}
+
+static POINT doorway(RECT room, POINT toward) {
+    POINT p = {(room.left + room.right) / 2, (room.top + room.bottom) / 2};
+    if (abs(toward.x - p.x) > abs(toward.y - p.y))
+        p.x = toward.x > p.x ? room.right : room.left;
+    else
+        p.y = toward.y > p.y ? room.bottom : room.top;
+    return p;
+}
+
+static void chart_grid(const DsGfx *g, int left, int top, int right, int bottom) {
+    COLORREF a=g->th->bg_alt, b=g->th->border;
+    COLORREF line=RGB((3*GetRValue(a)+GetRValue(b))/4,(3*GetGValue(a)+GetGValue(b))/4,
+                      (3*GetBValue(a)+GetBValue(b))/4);
+    int step=sc(g,24);
+    for (int x=left+step;x<right;x+=step) draw_line(g->dc,x,top,x,bottom,line,1);
+    for (int y=top+step;y<bottom;y+=step) draw_line(g->dc,left,y,right,y,line,1);
+}
+
+static void draw_plan_passage(const DsGfx *g, POINT a, POINT b, bool known, bool closed, bool one_way, bool hot,
+                              bool arrived) {
+    const DsTheme *th = g->th;
+    COLORREF color = hot ? th->accent : arrived ? th->water : known ? th->ink : th->muted;
+    int half = sc(g, 6);
+    bool horizontal = a.y == b.y;
+    bool vertical = a.x == b.x;
+    if (!vertical && !horizontal) {
+        /* Packed custom floors can have passages off the schematic grid. */
+        draw_line(g->dc, a.x, a.y, b.x, b.y, color, 1);
+    } else if (known) {
+        int ox = vertical ? half : 0, oy = horizontal ? half : 0;
+        int l = plan_min(a.x, b.x) - ox, r = plan_max(a.x, b.x) + ox;
+        int t = plan_min(a.y, b.y) - oy, z = plan_max(a.y, b.y) + oy;
+        draw_rect(g->dc, l - 2, t - 2, r + 3, z + 3, hot || arrived ? th->water_fill : th->bg);
+        for (int side = -1; side <= 1; side += 2)
+            draw_line(g->dc, a.x + side * ox, a.y + side * oy, b.x + side * ox, b.y + side * oy, color, 1);
+        POINT ends[]={a,b};
+        for (unsigned i=0;i<_countof(ends);++i)
+            for (int side=-1;side<=1;side+=2) {
+                int x=ends[i].x+side*ox, y=ends[i].y+side*oy;
+                draw_line(g->dc,x-(horizontal?3:0),y-(vertical?3:0),x+(horizontal?3:0),y+(vertical?3:0),color,2);
+            }
+    } else {
+        for (int i = 0; i < 8; i += 2)
+            draw_line(g->dc, a.x + (b.x - a.x) * i / 8, a.y + (b.y - a.y) * i / 8, a.x + (b.x - a.x) * (i + 1) / 8,
+                      a.y + (b.y - a.y) * (i + 1) / 8, color, 1);
+    }
+    if (closed) {
+        int x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, size = sc(g, 4);
+        draw_line(g->dc, x - size, y - size, x + size, y + size, th->accent, 2);
+        draw_line(g->dc, x - size, y + size, x + size, y - size, th->accent, 2);
+    } else if (one_way)
+        passage_chevron(g, a, b, th->accent);
 }
 
 static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int right, int bottom) {
@@ -48,7 +121,7 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
     }
     int pad = sc(g, 8), l = left + pad, r = right - pad, t = top + pad, b = bottom - pad;
     int width = r - l, height = b - t;
-    int bar = sc(g, 28), line = sc(g, 23);
+    int bar = sc(g, 32), line = sc(g, 27);
     if (height < bar + line + sc(g, 24) || width < sc(g, 100)) return;
     char text[192];
     UINT fmt = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
@@ -71,14 +144,19 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
     unsigned count = 0;
     for (unsigned i = 0; i < n; ++i)
         if (seen & (UINT64_C(1) << i)) ++count;
-    snprintf(text, sizeof(text), "%u / %u visited    ·    Party at L%u / S%u", count, n, w->cur_level->level_id,
-             w->cur_space->space_id);
-    int key_end = r - measure_text_w(g->dc, g->f_caps, text) - pad;
-    const char *key = "↔ Two-way   → One-way   ? Unseen";
-    if (key_end - x >= measure_text_w(g->dc, g->f_caps, key))
-        draw_text_u8(g->dc, g->f_caps, th->muted, x, t, key_end, t + bar, fmt, key);
-    draw_text_u8(g->dc, g->f_caps, th->ink, x, t, r, t + bar, fmt | DT_RIGHT, text);
+    snprintf(text, sizeof(text), "↑ N  ·  L%u/S%u facing %s", w->cur_level->level_id, w->cur_space->space_id,
+             g_way_names[app->facing & 3]);
+    int key_end = r - measure_text_w(g->dc, g->f_keys, text) - pad;
+    const char *key = "→ One-way     × Closed     ? Unseen";
+    if (key_end - x >= measure_text_w(g->dc, g->f_keys, key))
+        draw_text_u8(g->dc, g->f_keys, th->muted, x, t, key_end, t + bar, fmt, key);
+    draw_text_u8(g->dc, g->f_keys, th->ink, x, t, r, t + bar, fmt | DT_RIGHT, text);
     t += bar + pad;
+    bool wide=width>=sc(g,910);
+    int detail_left=wide ? r-sc(g,315) : l;
+    int plan_right=wide ? detail_left-sc(g,18) : r;
+    int plan_width=plan_right-l;
+    int detail_top=t;
     uint8_t cells[64];
     int cols = (int)ds_floor_plan(floor_rec, cells);
     if (!cols) {
@@ -86,14 +164,34 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
         for (unsigned i = 0; i < n; ++i) cells[i] = (uint8_t)i;
     }
     int rows = ((int)n + cols - 1) / cols;
-    int cell = width / cols, pitch = (b - t - line - pad) / rows;
-    if (pitch > sc(g, 63)) pitch = sc(g, 63);
-    int radius = (int)fmin(sc(g, 19), fmin(cell * .31, pitch * .3));
-    if (radius < 3) return;
+    int free_height = b - t;
+    int detail = wide ? 0 : free_height > sc(g,280) ? line*4+pad : line;
+    int pitch=plan_min(sc(g,146),plan_min(plan_width/cols,(free_height-detail-pad)/rows));
+    int cell=pitch;
+    if (cell < sc(g, 24) || pitch < sc(g, 17)) return;
+    int chart_top=t;
+    t+=plan_max(0,(free_height-detail-rows*pitch)/2);
+    chart_grid(g,l,chart_top,plan_right,wide ? b : t+rows*pitch);
     POINT centers[64];
+    RECT rooms[64];
     for (unsigned i = 0; i < n; ++i) {
         int row = cells[i] / cols, col = cells[i] % cols;
-        centers[i] = (POINT){l + width / 2 - cols * cell / 2 + col * cell + cell / 2, t + row * pitch + pitch / 2};
+        POINT c = {l + plan_width / 2 - cols * cell / 2 + col * cell + cell / 2, t + row * pitch + pitch / 2};
+        centers[i] = c;
+        const DsSpaceRec *room = &w->planet.spaces[floor_rec->first_space + i];
+        int hw = cell * (6 + plan_min(room->width, 5)) / 27, hh = pitch * (6 + plan_min(room->depth, 5)) / 27;
+        RECT box = {c.x - hw, c.y - hh, c.x + hw, c.y + hh};
+        rooms[i] = box;
+        if (!(seen & (UINT64_C(1) << i))) continue;
+        bool here = floor_id == w->cur_level->level_id && i == w->cur_space->space_id;
+        COLORREF fill = here ? th->tab_act : i == selected ? th->water_fill : th->bg;
+        COLORREF wall = here ? th->accent : i == selected ? th->water : th->ink;
+        draw_rect(g->dc, box.left, box.top, box.right, box.bottom, fill);
+        draw_frame(g->dc, box.left, box.top, box.right, box.bottom, wall, here ? 3 : 2);
+        if (room->space_kind == DS_SPACE_HUB && hw > sc(g, 26) && hh > sc(g, 16))
+            draw_frame(g->dc, box.left + sc(g, 4), box.top + sc(g, 4), box.right - sc(g, 4), box.bottom - sc(g, 4),
+                       wall, 1);
+        add_hit(app, box.left, box.top, box.right, box.bottom, DS_HIT_MAP_ROOM, (uint8_t)i, floor_id);
     }
     const DsSiteIndex *range = &w->planet.index[site->site_id];
     uint32_t preview = UINT32_MAX;
@@ -101,8 +199,8 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
         for (unsigned i = 0; i < w->exit_count; ++i)
             if (is_hot(app, DS_HIT_EXIT, i)) preview = w->exits[i].link_id;
     }
-    uint64_t frontier = 0;
     unsigned links = 0;
+    bool arrival_visible = false;
     char passages[4][64] = {0};
     for (uint32_t k = range->links; k < range->mechs; ++k) {
         const DsLinkRec *e = &w->planet.links[w->planet.refs[k]];
@@ -113,27 +211,31 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
         bool two_way = e->back_way != 0xff;
         if (!(seen & src) && (!two_way || !(seen & dst))) continue;
         bool known = (seen & src) && (seen & dst);
-        frontier |= (src | dst) & ~seen;
-        POINT a = centers[e->from_space], z = centers[e->to_space];
+        POINT a = doorway(rooms[e->from_space], centers[e->to_space]);
+        POINT z = doorway(rooms[e->to_space], centers[e->from_space]);
+        if (!known) {
+            bool from_known=(seen&src)!=0;
+            POINT start=from_known ? a : z, stub=from_known ? centers[e->to_space] : centers[e->from_space];
+            double length=hypot(stub.x-start.x,stub.y-start.y);
+            if (length>sc(g,28)) {
+                stub.x=start.x+(LONG)lround((stub.x-start.x)*sc(g,28)/length);
+                stub.y=start.y+(LONG)lround((stub.y-start.y)*sc(g,28)/length);
+            }
+            if (from_known) z=stub;
+            else a=stub;
+            int mark=sc(g,10);
+            draw_text_u8(g->dc,g->f_keys,th->muted,stub.x-mark,stub.y-mark,stub.x+mark,stub.y+mark,
+                         fmt|DT_CENTER,"?");
+        }
         uint8_t state = ds_world_link_state(w, e);
         bool closed = state == 1 || state == 2;
         bool hot = preview == e->link_id;
-        COLORREF color = hot || closed || !two_way ? th->accent : known ? th->water : th->muted;
-        if (!known && !hot && !closed) {
-            int parts = a.x == z.x ? 16 : 24;
-            for (int d = 0; d < parts; d += 2)
-                draw_line(g->dc, a.x + (z.x - a.x) * d / parts, a.y + (z.y - a.y) * d / parts,
-                          a.x + (z.x - a.x) * (d + 1) / parts, a.y + (z.y - a.y) * (d + 1) / parts, color, 1);
-        } else
-            draw_line(g->dc, a.x, a.y, z.x, z.y, color, hot ? 4 : 2);
-        if (closed) {
-            int mx = (a.x + z.x) / 2, my = (a.y + z.y) / 2, s = sc(g, 4);
-            draw_line(g->dc, mx - s, my - s, mx + s, my + s, color, 2);
-            draw_line(g->dc, mx - s, my + s, mx + s, my - s, color, 2);
-        } else {
-            arrow_tip(g, a, z, radius, color);
-            if (two_way) arrow_tip(g, z, a, radius, color);
-        }
+        unsigned current = w->cur_space->space_id;
+        bool arrived = floor_id == w->cur_level->level_id && app->arrival_link == e->link_id + 1u &&
+                       ((e->from_space == app->arrival_room && e->to_space == current) ||
+                        (e->to_space == app->arrival_room && e->from_space == current));
+        arrival_visible |= arrived && known;
+        draw_plan_passage(g, a, z, known, closed, !two_way, hot, arrived);
         bool forward = e->from_space == selected;
         if (!forward && e->to_space != selected) continue;
         if (links < 4) {
@@ -152,31 +254,42 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
         }
         ++links;
     }
-    HFONT small = radius < sc(g, 10) ? make_font(L"Segoe UI", radius + 4, FW_SEMIBOLD) : NULL;
     for (unsigned i = 0; i < n; ++i) {
         POINT c = centers[i];
-        if (frontier & (UINT64_C(1) << i)) {
-            draw_rect(g->dc, c.x - radius, c.y - radius, c.x + radius + 1, c.y + radius + 1, th->bg_alt);
-            draw_text_u8(g->dc, small ? small : g->f_h2, th->muted, c.x - radius, c.y - radius, c.x + radius,
-                         c.y + radius, fmt | DT_CENTER, "?");
-            continue;
-        }
+        RECT box = rooms[i];
         if (!(seen & (UINT64_C(1) << i))) continue;
         bool here = floor_id == w->cur_level->level_id && i == w->cur_space->space_id;
-        bool hub = w->planet.spaces[floor_rec->first_space + i].space_kind == DS_SPACE_HUB;
+        const DsSpaceRec *room = &w->planet.spaces[floor_rec->first_space + i];
+        bool hub = room->space_kind == DS_SPACE_HUB;
         COLORREF color = here ? th->accent : i == selected ? th->water : th->ink;
-        map_node(g, c, radius, hub,
-                 here            ? th->tab_act
-                 : i == selected ? th->water_fill
-                                 : th->bg,
-                 color, here || i == selected ? 2 : 1);
-        snprintf(text, sizeof(text), "%u", i);
-        draw_text_u8(g->dc, small ? small : g->f_caps, color, c.x - radius, c.y - radius, c.x + radius,
-                     c.y + radius, fmt | DT_CENTER, text);
-        add_hit(app, c.x - radius, c.y - radius, c.x + radius, c.y + radius, DS_HIT_MAP_ROOM, (uint8_t)i, floor_id);
+        bool roomy = box.bottom - box.top >= line * 2 && box.right - box.left >= sc(g, 78);
+        if (here) {
+            int hx=c.x+app->pos_x*(box.right-box.left)/(int)plan_max(1,room->width+1);
+            int hy=c.y+app->pos_y*(box.bottom-box.top)/(int)plan_max(1,room->depth+1);
+            facing_pointer(g,hx,hy,sc(g,9),app->facing,ds_cardinal_color(app->facing,g->dark_mode));
+            if (roomy)
+                draw_text_u8(g->dc,g->f_caps,color,box.left,box.top,box.right,c.y-sc(g,11),
+                             fmt|DT_CENTER,"Party here");
+            continue;
+        }
+        snprintf(text, sizeof(text), "S%u%s", i, hub && roomy ? " · Hub" : "");
+        draw_text_u8(g->dc, roomy ? g->f_body_bold : g->f_caps, color, box.left, roomy ? c.y - line : box.top,
+                     box.right, roomy ? c.y : box.bottom, fmt | DT_CENTER, text);
+        if (roomy) {
+            ds_world_space_label(w, room, text, sizeof(text));
+            int label_width = box.right - box.left - sc(g, 12);
+            const char *label = here ? "Party here" : text;
+            int last = line;
+            UINT word_fmt = fmt | DT_CENTER;
+            if (!here && box.bottom - c.y >= sc(g, 28) && measure_text_w(g->dc, g->f_caps, text) > label_width) {
+                word_fmt = DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL;
+                last = box.bottom - c.y - sc(g, 4);
+            }
+            draw_text_u8(g->dc, g->f_caps, color, box.left + sc(g, 6), c.y, box.right - sc(g, 6), c.y + last,
+                         word_fmt, label);
+        }
     }
-    if (small) DeleteObject(small);
-    t += rows * pitch + pad / 2;
+    t = wide ? detail_top+sc(g,8) : t+rows*pitch+pad/2;
     const DsSpaceRec *room = &w->planet.spaces[floor_rec->first_space + selected];
     char name[64];
     ds_world_space_label(w, room, name, sizeof(name));
@@ -184,6 +297,13 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
     snprintf(text, sizeof(text), "L%u / S%u   %s%s   ·   %u known passage%s%s", floor_id, selected, name,
              room->space_kind == DS_SPACE_HUB ? " (hub)" : "", links, links == 1 ? "" : "s",
              here ? "   ·   Party here" : "");
+    if (wide) {
+        draw_line(g->dc,detail_left-pad,detail_top,detail_left-pad,b,th->border,1);
+        l=detail_left;
+        draw_text_u8(g->dc,g->f_h2,th->ink,l,t,r,t+line,fmt,name);
+        t+=line;
+        snprintf(text,sizeof(text),"L%u / S%u   ·   %u passage%s",floor_id,selected,links,links==1 ? "" : "s");
+    }
     draw_rect(g->dc, l, t, r, t + line, th->ribbon);
     draw_text_u8(g->dc, g->f_caps, th->ink, l + pad, t, r - pad, t + line, fmt, text);
     t += line + pad;
@@ -196,18 +316,16 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
         draw_text_u8(g->dc, g->f_caps, th->accent, l, t, r, t + line, fmt, text);
         t += line;
     }
-    if (!app->browsing) {
-        draw_bearings(app, g, l, t, r, b);
-        return;
-    }
     if (t + line > b) return;
-    snprintf(text, sizeof(text), "%u × %u squares   ·   Tech %u   ·   M returns to party", room->width, room->depth,
-             room->tech_tier);
+    if (here && arrival_visible)
+        snprintf(text,sizeof(text),"Entered from S%u   ·   %u/%u rooms visited",app->arrival_room,count,n);
+    else
+        snprintf(text,sizeof(text),"%u × %u squares   ·   %u/%u rooms visited",room->width,room->depth,count,n);
     draw_text_u8(g->dc, g->f_caps, th->muted, l, t, r, t + line, fmt, text);
     t += line;
     for (unsigned j = 0; j < links && j < 4; ++j) {
-        int y = t + (j / 2) * line, col = l + (j % 2) * width / 2;
+        int y=t+(wide ? j : j/2)*line, col=wide ? l : l+(j%2)*width/2;
         if (y + line <= b)
-            draw_text_u8(g->dc, g->f_body, th->ink, col, y, col + width / 2 - pad, y + line, fmt, passages[j]);
+            draw_text_u8(g->dc,g->f_table,th->ink,col,y,wide?r:col+width/2-pad,y+line,fmt,passages[j]);
     }
 }

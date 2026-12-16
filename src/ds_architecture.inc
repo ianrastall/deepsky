@@ -1,6 +1,5 @@
 /* Local elevations in metres, x right, y up, z away from the camera.
  * Each wall uses the same coordinate convention, including its landmarks. */
-enum District { RIDGE, COURT, HARBOR, MINE, ABYSS, WORKS, ORBIT, MOON };
 static unsigned mix(unsigned a) {
     a ^= a >> 16;
     a *= 0x7feb352d;
@@ -13,12 +12,12 @@ static float noise(unsigned i) {
 }
 static void setup_room(const DsWorld *w, bool dark) {
     scene = (Room){.w = w, .seed = (uint32_t)w->cur_space->seed};
-    mix_ink(scene.pal, dark);
     const DsDomainRec *d = w->cur_domain;
     scene.region = ds_world_at_port(w) || (d && d->domain_kind == 4) ? ORBIT
                    : w->sys.bodies[w->planet.body_id].body_kind != 0 ? MOON
                    : d                                               ? d->domain_id % 6
                                                                      : RIDGE;
+    room_palette(scene.pal, dark, scene.region, scene.seed);
     bool hub = w->cur_space->space_kind == DS_SPACE_HUB;
     unsigned kind = w->cur_space->space_kind;
     scene.rx = (hub ? 5.6f : kind == 1 ? 3.5f : 4.25f) + .2f * (scene.seed % 4);
@@ -60,10 +59,11 @@ static void block(unsigned fill, unsigned pen, float x, float y, float z, float 
     V P = v(l, y, b), Q = v(r, y, b), S = v(r, t, b), U = v(l, t, b);
     face(fill, p, q, s, u);
     face(fill, P, Q, S, U);
-    face(SHADE, p, P, U, u);
-    face(SHADE, q, Q, S, s);
-    face(PAPER, u, s, S, U);
-    face(DEEP, p, q, Q, P);
+    unsigned side = fill == WOOD ? WOOD_DARK : fill >= WOOD ? fill : SHADE;
+    face(side, p, P, U, u);
+    face(side, q, Q, S, s);
+    face(fill >= WOOD ? fill : PAPER, u, s, S, U);
+    face(fill >= WOOD ? side : DEEP, p, q, Q, P);
     frame(pen, p, q, s, u);
     frame(pen, P, Q, S, U);
     edge(pen, p, P);
@@ -89,19 +89,23 @@ static void dial(float x, float y, float z, float r, unsigned fill, unsigned pen
 static V polar(float x, float y, float z, float r, float a) {
     return v(x + r * cosf(a), y, z + r * sinf(a));
 }
-static void drum(float x, float y, float z, float r, float h, unsigned pen, int flutes) {
+static void turned(float x, float y, float z, float r, float h, unsigned fill, unsigned shade, unsigned pen,
+                   int flutes) {
     V base = v(x, y + h, z), p = polar(x, y, z, r, 0), u = polar(x, y + h, z, r, 0);
     for (int i = 1; i <= 24; ++i) {
         float a = 2 * PI * i / 24;
         V q = polar(x, y, z, r, a), s = polar(x, y + h, z, r, a);
-        face(i < 13 ? SHADE : i < 19 ? WASH : PAPER, p, q, s, u);
-        face(PAPER, base, u, s, base);
+        face(i < 13 ? shade : fill, p, q, s, u);
+        face(fill, base, u, s, base);
         edge(pen, p, q);
         edge(pen, u, s);
         if (i % flutes == 0) edge(i % 12 ? FAINT : pen, q, s);
         p = q;
         u = s;
     }
+}
+static void drum(float x, float y, float z, float r, float h, unsigned pen, int flutes) {
+    turned(x, y, z, r, h, METAL, SHADE, pen, flutes);
 }
 static void beam(V a, V b, float radius) {
     V d = Vector3Normalize(Vector3Subtract(a, b));
@@ -120,7 +124,7 @@ static void beam(V a, V b, float radius) {
 }
 
 /* A turned metal tube, with a dark face and visible rim at the far end. */
-static void tube(V a, V b, float radius, unsigned cap) {
+static void tube(V a, V b, float radius, unsigned material, unsigned cap) {
     V axis = Vector3Normalize(Vector3Subtract(b, a));
     V right = Vector3Scale(
         Vector3Normalize(Vector3CrossProduct(axis, fabsf(axis.y) > .98f ? v(1, 0, 0) : v(0, 1, 0))), radius);
@@ -132,7 +136,7 @@ static void tube(V a, V b, float radius, unsigned cap) {
         V next = Vector3Add(Vector3Scale(right, cosf(angle)), Vector3Scale(up, sinf(angle)));
         V p = Vector3Add(a, offset), q = Vector3Add(a, next);
         V r = Vector3Add(b, next), s = Vector3Add(b, offset);
-        face(i < sides / 2 ? WASH : SHADE, p, q, r, s);
+        face(i < sides / 2 ? material : material == BRASS ? WOOD_DARK : SHADE, p, q, r, s);
         face(cap, b, r, s, b);
         face(SHADE, a, p, q, a);
         edge(INK, p, q);
@@ -142,9 +146,9 @@ static void tube(V a, V b, float radius, unsigned cap) {
     }
 }
 static void crate(float x, float y, float z, float s) {
-    block(WASH, INK, x, y, z, s, s, s);
+    block(WOOD_DARK, INK, x, y, z, s, s, s);
     float a = z - s * .51f, b = s * .43f;
-    plate(PAPER, LINE, x - b, y + s * .07f, a, x + b, y + s * .93f);
+    plate(WOOD, LINE, x - b, y + s * .07f, a, x + b, y + s * .93f);
     for (int i = -2; i <= 2; ++i) line(FAINT, x + b * i * .4f, y + .07f * s, a, x + b * i * .4f, y + .93f * s, a);
     for (int i = -1; i <= 1; i += 2) beam(v(x - b * i, y + .08f * s, a), v(x + b * i, y + .92f * s, a), .027f * s);
     if (scene.detail) {
@@ -159,7 +163,7 @@ static void crate(float x, float y, float z, float s) {
 static void post(float x, float z, float h) {
     bool metal = scene.region >= ABYSS;
     if (scene.region == MINE || scene.region == HARBOR) {
-        block(WASH, INK, x, 0, z, .34f, h, .36f);
+        block(WOOD, INK, x, 0, z, .34f, h, .36f);
         for (int i = -2; i <= 2; ++i) line(LINE, x + i * .052f, .1f, z - .181f, x + i * .052f, h, z - .181f);
     } else
         drum(x, 0, z, .18f, h, INK, metal ? 6 : 2);
@@ -176,9 +180,9 @@ static void pendant(float x, float z, float h, float drop) {
     float y = h - drop;
     line(INK, x, h, z, x, y, z);
     drum(x, y - .13f, z, .10f, .13f, INK, 6);
-    drum(x, y - .18f, z, .24f, .055f, INK, 4);
-    drum(x, y - .55f, z, .18f, .37f, INK, 4);
-    drum(x, y - .61f, z, .21f, .06f, INK, 4);
+    turned(x, y - .18f, z, .24f, .055f, BRASS, WOOD_DARK, INK, 4);
+    turned(x, y - .55f, z, .18f, .37f, LAMP, BRASS, INK, 4);
+    turned(x, y - .61f, z, .21f, .06f, BRASS, WOOD_DARK, INK, 4);
     line(INK, x, y - .61f, z, x, y - .77f, z);
     if (scene.detail)
         for (int j = 0; j < 8; ++j) {
@@ -187,12 +191,12 @@ static void pendant(float x, float z, float h, float drop) {
             edge(INK, a, b);
         }
 }
-static void arch(float x, float y, float z, float r, float thickness, int count) {
+static void arch(float x, float y, float z, float r, float thickness, int count, unsigned light, unsigned dark) {
     for (int i = 0; i < count; ++i) {
         float a = PI * i / count, b = PI * (i + 1) / count;
         V p = arc(x, y, z, r, a), q = arc(x, y, z, r, b), s = arc(x, y, z, r + thickness, b),
           u = arc(x, y, z, r + thickness, a);
-        face(i % 2 ? PAPER : WASH, p, q, s, u);
+        face(i % 2 ? light : dark, p, q, s, u);
         frame(INK, p, q, s, u);
         edge(LINE, arc(x, y, z, r + .045f, a), arc(x, y, z, r + .045f, b));
     }
@@ -201,7 +205,7 @@ static void floorplan(void) {
     scene.wall = 0;
     float x = scene.rx, z = scene.rz;
     bool water = scene.w->vm.space_ch[DS_SPCH_WATER] >= 25;
-    face(water ? SHADE : PAPER, v(-x, 0, -z), v(x, 0, -z), v(x, 0, z), v(-x, 0, z));
+    face(water ? WATER : PAPER, v(-x, 0, -z), v(x, 0, -z), v(x, 0, z), v(-x, 0, z));
     if (water) {
         for (int i = 0; i < 370; ++i) {
             float a = x * (2 * noise(i * 2) - 1), b = z * (2 * noise(i * 2 + 1) - 1);
@@ -210,7 +214,7 @@ static void floorplan(void) {
         for (int j = 0; j < 2; ++j) {
             scene.wall = j;
             float len = j ? x : z;
-            for (float k = -len; k < len; k += .4f) block(WASH, LINE, 0, .02f, k + .195f, 1.78f, .08f, .389f);
+            for (float k = -len; k < len; k += .4f) block(WOOD, LINE, 0, .02f, k + .195f, 1.78f, .08f, .389f);
         }
         scene.wall = 0;
     } else {
@@ -242,7 +246,9 @@ static void floorplan(void) {
             if (i % 6 == 0) {
                 V tip = polar(0, y, 0, i % 12 ? .85f : 1.43f, a);
                 V l = polar(0, y, 0, .56f, a - PI / 16), u = polar(0, y, 0, .56f, a + PI / 16);
-                face(DEEP, center, l, tip, center);
+                static const unsigned compass_tones[] = {DOOR_EAST, DOOR_NORTH, DOOR_WEST, DOOR_SOUTH};
+                face(i % 24 ? DEEP : compass_tones[i / 24], center, l, tip, center);
+                face(i % 24 ? SHADE : compass_tones[i / 24], center, tip, u, center);
                 frame(INK, center, l, tip, u);
             }
         }

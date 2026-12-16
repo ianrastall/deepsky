@@ -937,7 +937,7 @@ static int cmd_verify_system(const char *dir, uint16_t system_id) {
                 ds_bin_close(&pbin);
                 return 1;
             }
-            printf("Homeworld: %u starting hubs, %u locations with routes to the spaceport.\n",
+            printf("Homeworld: %u hub rooms, %u locations with routes to the spaceport.\n",
                    routes.hubs, routes.reachable);
         }
         locked[i].expected_hash32 = (uint32_t)(bfile.header->content_hash & 0xFFFFFFFFULL);

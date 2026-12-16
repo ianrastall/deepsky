@@ -370,6 +370,9 @@ typedef struct {
 } DsTechniqueDef;
 _Static_assert(sizeof(DsTechniqueDef) == 32, "DsTechniqueDef must be 32 bytes");
 
+enum { DS_TECH_TRIAGE = 8, DS_TECH_SPARK = 24, DS_TECH_WISPLIGHT, DS_TECH_FIRST_AID,
+       DS_SEED_TECH_COUNT, DS_SEED_OP_COUNT = 84 };
+
 typedef struct {
     DsStrRef name;
     uint32_t material_bits;

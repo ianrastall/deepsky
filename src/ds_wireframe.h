@@ -4,6 +4,14 @@
 #include <windows.h>
 #include "ds_world.h"
 
+/* Distinct portal markings and compass points share the cardinal colors. */
+static inline COLORREF ds_cardinal_color(unsigned bearing, bool dark) {
+    static const COLORREF colors[2][4] = {
+        {RGB(43, 94, 160), RGB(39, 122, 75), RGB(167, 57, 58), RGB(147, 93, 20)},
+        {RGB(108, 174, 246), RGB(103, 203, 132), RGB(249, 125, 120), RGB(245, 186, 87)}};
+    return colors[dark][bearing & 3];
+}
+
 /* The drawing and the type share the same paper and printing ink. */
 #define DS_PAPER_DAY RGB(253,250,244)
 #define DS_INK_DAY RGB(44,34,26)

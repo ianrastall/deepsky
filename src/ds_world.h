@@ -26,6 +26,8 @@ extern "C" {
 #define DS_TAG_DSYS DS_FOURCC('D','S','Y','S')
 #define DS_TAG_DMAP DS_FOURCC('D','M','A','P')
 #define DS_TAG_DFOE DS_FOURCC('D','F','O','E')
+#define DS_TAG_DCX DS_FOURCC('D','C','X','P')
+#define DS_TAG_DDSP DS_FOURCC('D','D','S','P')
 
 /* The forge currently generates 10 to 16 rooms per level. */
 typedef struct {
@@ -34,6 +36,26 @@ typedef struct {
     uint64_t rooms;
 } DsSurvey;
 _Static_assert(sizeof(DsSurvey) == 16, "Survey format changed");
+
+enum DsDispatchState { DS_DISPATCH_OPEN, DS_DISPATCH_FOUND, DS_DISPATCH_PUBLISHED, DS_DISPATCH_SOLD };
+enum DsDispatchAction { DS_DISPATCH_SEARCH, DS_DISPATCH_PUBLISH, DS_DISPATCH_SELL };
+
+typedef struct {
+    uint32_t site;
+    uint16_t body, level;
+    uint8_t state, reserved[7];
+} DsDispatchRecord;
+_Static_assert(sizeof(DsDispatchRecord) == 16, "Dispatch save format changed");
+
+typedef struct {
+    const char *title, *request, *seal_source, *thread_source, *published, *sold;
+    const char *contact, *testimony; /* The enclosed note becomes readable when the original is recovered. */
+    uint16_t rooms[4];
+    uint8_t label[4], seal_room, thread_room, target;
+    bool seal_read, thread_read;
+    enum DsDispatchState state;
+    unsigned bounty, sale;
+} DsDispatch;
 
 /* 72-byte aligned save metadata header inside journey.delta (META section) */
 typedef struct {
@@ -129,6 +151,7 @@ typedef struct {
     char          save_path[1024];
     bool          embedded;
     uint16_t      system_id;
+    uint16_t      embedded_body_resource;
     bool          has_delta_file;
     uint64_t      last_save_hash;
     char          last_err[640];
@@ -140,6 +163,9 @@ typedef struct {
     DsVmState     vm;
     DsSurvey     *surveys;
     uint32_t      survey_count, survey_capacity;
+    DsDispatchRecord *dispatches;
+    uint32_t      dispatch_count, dispatch_capacity;
+    uint32_t      combat_work[DS_PARTY_SIZE];
 
     /* Active resolved hierarchy pointers (rebuilt on every move) */
     const DsDomainRec    *cur_domain;
@@ -172,13 +198,23 @@ typedef struct {
 } DsWorld;
 
 /* NULL sys_dir selects the EXE resources and the user's local save folder. */
+const uint16_t *ds_world_catalog(unsigned *count);
 bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
                    uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing);
+/* Resume the latest matching save or start in any embedded system. */
+bool ds_world_open_default(DsWorld *w, uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y,
+                           uint8_t *out_facing);
 void ds_world_close(DsWorld *w);
 int  ds_world_save_delta(DsWorld *w, uint8_t focused_hero, int8_t pos_x, int8_t pos_y, uint8_t facing);
 
 /* Navigation & Live Actions */
 uint64_t ds_world_visited(const DsWorld *w, uint16_t level);
+uint64_t ds_world_visited_at(const DsWorld *w, uint16_t body, uint32_t site, uint16_t level);
+bool ds_world_dispatch(const DsWorld *w, DsDispatch *lead);
+const char *ds_dispatch_seal(unsigned label);
+const char *ds_dispatch_thread(unsigned label);
+bool ds_world_dispatch_act(DsWorld *w, enum DsDispatchAction action, char *report, size_t cap);
+bool ds_world_dispatch_published(const DsWorld *w, uint32_t site, uint16_t level);
 bool ds_world_enter(DsWorld *w, uint16_t body_id, uint32_t site_id, uint16_t level_id, uint16_t space_id);
 bool ds_world_travel_exit(DsWorld *w, uint32_t exit_idx, char *out_msg, size_t msg_cap);
 bool ds_world_at_port(const DsWorld *w);

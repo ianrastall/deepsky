@@ -660,8 +660,8 @@ typedef struct {
 extern const SeedAttr    g_seed_attrs[DS_ATTR_COUNT];
 extern const SeedSkill   g_seed_skills[DS_SKILL_COUNT];
 extern const SeedDisc    g_seed_disciplines[12];
-extern const DsEffectOp  g_seed_ops[78];
-extern const SeedTech    g_seed_techs[24];
+extern const DsEffectOp  g_seed_ops[DS_SEED_OP_COUNT];
+extern const SeedTech    g_seed_techs[DS_SEED_TECH_COUNT];
 extern const SeedItem    g_seed_items[18];
 extern const SeedOrigin  g_seed_origins[8];
 extern const SeedCalling g_seed_callings[6];
@@ -686,7 +686,7 @@ int ds_bin_pack_core_seed(const char *out_path_utf8, uint64_t world_seed) {
     DsAttrDef       attrs[DS_ATTR_COUNT];
     DsSkillDef      skills[DS_SKILL_COUNT];
     DsDisciplineDef discs[12];
-    DsTechniqueDef  techs[24];
+    DsTechniqueDef  techs[DS_SEED_TECH_COUNT];
     DsItemDef       items[18];
     DsOriginDef     origins[8];
     DsCallingDef    callings[6];
@@ -718,8 +718,8 @@ int ds_bin_pack_core_seed(const char *out_path_utf8, uint64_t world_seed) {
         discs[i].min_tech_tier = g_seed_disciplines[i].min_tier;
         discs[i].prereq_attr   = g_seed_disciplines[i].attr;
     }
-    for (uint32_t i = 0; i < 24u; ++i) {
-        if (!verify_tech_bytecode(g_seed_techs[i].op_off, g_seed_techs[i].op_cnt, 78u)) {
+    for (uint32_t i = 0; i < DS_SEED_TECH_COUNT; ++i) {
+        if (!verify_tech_bytecode(g_seed_techs[i].op_off, g_seed_techs[i].op_cnt, DS_SEED_OP_COUNT)) {
             ds_strpool_free(&sp);
             return DS_BIN_ERR_BAD_BYTECODE;
         }
@@ -781,8 +781,8 @@ int ds_bin_pack_core_seed(const char *out_path_utf8, uint64_t world_seed) {
     ds_bin_writer_add(&w, DS_TAG_ATTR, sizeof(DsAttrDef),       DS_ATTR_COUNT,  attrs,      0x01u);
     ds_bin_writer_add(&w, DS_TAG_SKIL, sizeof(DsSkillDef),      DS_SKILL_COUNT, skills,     0x01u);
     ds_bin_writer_add(&w, DS_TAG_DISC, sizeof(DsDisciplineDef), 12u,            discs,      0x01u);
-    ds_bin_writer_add(&w, DS_TAG_TECH, sizeof(DsTechniqueDef),  24u,            techs,      0x01u);
-    ds_bin_writer_add(&w, DS_TAG_EOPS, sizeof(DsEffectOp),      78u,            g_seed_ops, 0x00u);
+    ds_bin_writer_add(&w, DS_TAG_TECH, sizeof(DsTechniqueDef),  DS_SEED_TECH_COUNT, techs,      0x01u);
+    ds_bin_writer_add(&w, DS_TAG_EOPS, sizeof(DsEffectOp),      DS_SEED_OP_COUNT,   g_seed_ops, 0x00u);
     ds_bin_writer_add(&w, DS_TAG_ITEM, sizeof(DsItemDef),       18u,            items,      0x01u);
     ds_bin_writer_add(&w, DS_TAG_ORIG, sizeof(DsOriginDef),     8u,             origins,    0x01u);
     ds_bin_writer_add(&w, DS_TAG_CALL, sizeof(DsCallingDef),    6u,             callings,   0x01u);
@@ -823,7 +823,7 @@ int main(void) {
     const DsTechniqueDef *techs = (const DsTechniqueDef *)ds_bin_section(&bin, DS_TAG_TECH, sizeof(DsTechniqueDef), &tech_cnt);
     const DsItemDef      *items = (const DsItemDef *)     ds_bin_section(&bin, DS_TAG_ITEM, sizeof(DsItemDef),      &item_cnt);
     const DsEffectOp     *ops   = (const DsEffectOp *)    ds_bin_section(&bin, DS_TAG_EOPS, sizeof(DsEffectOp),     &op_cnt);
-    if (!techs || !items || !ops || tech_cnt != 24u || item_cnt != 18u || op_cnt != 78u) {
+    if (!techs || !items || !ops || tech_cnt != DS_SEED_TECH_COUNT || item_cnt != 18u || op_cnt != DS_SEED_OP_COUNT) {
         ds_bin_close(&bin);
         return 1;
     }

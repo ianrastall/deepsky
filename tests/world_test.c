@@ -199,20 +199,21 @@ static void test_index(void) {
 }
 
 static void test_starts(void) {
-    uint32_t first = 0;
-    bool varied = false;
-    for (unsigned i=0; i<12; ++i) {
+    bool offworld = false, upper_floor = false;
+    for (unsigned i = 0; i < 32; ++i) {
         assert(ds_world_open(&w, "test world", 7, NULL, NULL, NULL, NULL));
-        assert(!w.has_delta_file && w.planet.body_id == 0 && w.cur_level && w.cur_site->level_count);
-        assert(!w.cur_space->space_id && !w.cur_space->level_id && w.cur_space->space_kind == DS_SPACE_HUB);
-        assert(w.exit_count && w.planet.routes.hubs == 384 && w.planet.routes.launch);
+        assert(!w.has_delta_file && w.cur_level && w.cur_site->level_count);
+        assert(w.cur_space->space_kind == DS_SPACE_HUB && w.exit_count);
         assert(w.vm.world_ticks == 1 && w.vm.vessel.fuel == DS_START_FUEL);
-        assert(ds_world_port_ticks(&w) != UINT32_MAX);
-        if (i == 0) first = w.cur_site->site_id;
-        else if (first != w.cur_site->site_id) varied = true;
-        if (i < 11) ds_world_close(&w);
+        if (w.planet.body_id == 0) assert(ds_world_port_ticks(&w) != UINT32_MAX);
+        offworld |= w.planet.body_id != 0;
+        upper_floor |= w.cur_space->level_id != 0;
+        if (offworld && upper_floor) break;
+        ds_world_close(&w);
     }
-    assert(varied);
+    assert(offworld && upper_floor);
+    assert(ds_world_enter(&w, 0, 0, 0, 0));
+    assert(w.planet.routes.hubs == 768 && w.planet.routes.launch);
 }
 
 /* Independent of the graph builder, each non-port location must expose
@@ -260,6 +261,48 @@ static void test_stranded_routes(void) {
     assert(!r.launch && r.reachable == r.locations);
     free(r.ticks);
     free(bytes);
+}
+
+static void test_combat_policy(void) {
+    for (unsigned trial = 0; trial < 3; ++trial) {
+        assert(ds_world_enter(&w, 0, 0, 0, 0));
+        for (unsigned i=0;i<DS_PARTY_SIZE;++i) w.vm.actors[i].base.level=1;
+        DsHeroState *patient = &w.vm.actors[1].base;
+        patient->hp = trial == 2 ? 0 : 1;
+        if (trial == 2) patient->cond_mask |= DS_COND_DOWNED;
+        w.vm.rng_state = 24;
+        assert(ds_party_journey(&w, DS_ROUTE, 0, msg, sizeof(msg)) && ds_party_threat(&w));
+        uint16_t room = w.cur_space->space_id;
+        uint64_t ticks = w.vm.world_ticks;
+        if (trial == 1)
+            for (unsigned i=0;i<w.exit_count;++i) w.exits[i].state = 1;
+        DsCombatTrace trace;
+        enum DsCombatStatus outcome = ds_party_combat_trace(&w, trial == 2 ? DS_COMBAT_ENGAGE : DS_COMBAT_ADAPTIVE,
+                                                            &trace, msg, sizeof(msg));
+        if (trial == 0) {
+            assert(outcome == DS_COMBAT_RETREAT && w.cur_space->space_id == 0 && !ds_party_threat(&w));
+        } else {
+            assert(outcome != DS_COMBAT_NONE && outcome != DS_COMBAT_RETREAT && w.cur_space->space_id == room);
+            assert((strstr(msg,"Retreat blocked") != NULL) == (trial == 1));
+        }
+        if (trial != 2) assert(strstr(trace.beat[0].setup,"critically hurt") && strstr(trace.beat[0].setup,"withdraw"));
+        unsigned first_treatment = trial == 2 ? 0 : 1;
+        const DsCombatBeat *treatment = &trace.beat[first_treatment];
+        assert(trace.count > first_treatment && strstr(treatment->setup,"Field Triage"));
+        assert(treatment->actor < DS_PARTY_SIZE && treatment->target == 1);
+        assert(treatment->after.hp[1] > (trial == 2 ? 0 : 1));
+        if (trial == 2) assert(strstr(treatment->result,"gets back up") && !(patient->cond_mask & DS_COND_DOWNED));
+        if (trial == 0) assert(!trace.xp);
+        for (unsigned i = 0; i < DS_PARTY_SIZE; ++i) w.vm.actors[i].base.focus=w.vm.actors[i].base.focus_max;
+        assert(w.vm.world_ticks > ticks);
+        for (unsigned i = 0; i < DS_PARTY_SIZE; ++i) {
+            w.vm.actors[i].base.hp = w.vm.actors[i].base.hp_max;
+            w.vm.actors[i].base.cond_mask = 0;
+        }
+    }
+    ds_world_close(&w);
+    assert(ds_world_open(&w, "test world", 7, NULL, NULL, NULL, NULL));
+    assert(ds_world_enter(&w, 0, 0, 0, 0));
 }
 
 static void test_routes(void) {
@@ -356,7 +399,41 @@ static void test_mechanisms(void) {
     assert(w.vm.space_ch[DS_SPCH_WATER] == 15);
 }
 
+static void test_dispatch(uint16_t floor, enum DsDispatchAction action) {
+    assert(ds_world_enter(&w, 4, 0, floor, 0));
+    DsDispatch lead;
+    assert(ds_world_dispatch(&w, &lead) && lead.state == DS_DISPATCH_OPEN && lead.contact && !lead.testimony);
+    unsigned labels = 0;
+    for (unsigned i = 0; i < 4; ++i) labels |= 1u << lead.label[i];
+    assert(labels == 15 && lead.seal_room != lead.thread_room);
+    assert(!ds_party_dispatch(&w, action, msg, sizeof(msg)));
+    assert(ds_world_enter(&w, 4, 0, floor, lead.rooms[lead.seal_room]));
+    assert(ds_world_dispatch(&w, &lead) && lead.seal_read);
+    assert(ds_world_enter(&w, 4, 0, floor, lead.rooms[lead.thread_room]));
+    assert(ds_world_dispatch(&w, &lead) && lead.seal_read && lead.thread_read && !lead.testimony);
+    assert(ds_world_enter(&w, 4, 0, floor, lead.rooms[(lead.target+1)%4]));
+    int coins = w.vm.currency[0];
+    uint64_t ticks = w.vm.world_ticks;
+    assert(!ds_party_dispatch(&w, DS_DISPATCH_SEARCH, msg, sizeof(msg)) && w.vm.world_ticks == ticks+2);
+    assert(w.vm.currency[0] == coins);
+    assert(ds_world_enter(&w, 4, 0, floor, lead.rooms[lead.target]));
+    assert(ds_party_dispatch(&w, DS_DISPATCH_SEARCH, msg, sizeof(msg)));
+    assert(ds_world_dispatch(&w, &lead) && lead.state == DS_DISPATCH_FOUND && lead.testimony);
+    assert(!ds_party_dispatch(&w, action, msg, sizeof(msg)));
+    assert(ds_world_enter(&w, 4, 0, floor, 0));
+    unsigned risk = ds_encounter_chance(&w,0);
+    assert(risk);
+    assert(ds_party_dispatch(&w, action, msg, sizeof(msg)));
+    assert(w.vm.currency[0] == coins + (int)(action == DS_DISPATCH_PUBLISH ? lead.bounty : lead.sale));
+    assert(ds_encounter_chance(&w,0) == (action == DS_DISPATCH_PUBLISH ? (risk+1)/2 : risk));
+    assert(!ds_party_dispatch(&w, action, msg, sizeof(msg)));
+}
+
 static void test_save(void) {
+    DsWorldCoord saved = w.vm.party_coord;
+    test_dispatch(0, DS_DISPATCH_PUBLISH);
+    test_dispatch(1, DS_DISPATCH_SELL);
+    assert(ds_world_enter(&w,saved.body_id,saved.site_id,saved.level_id,saved.space_id));
     ds_vm_rng_next(&w.vm);
     assert(ds_world_save_delta(&w, 2, -1, 3, 1) == DS_BIN_OK);
     uint64_t next = ds_vm_rng_next(&w.vm);
@@ -368,6 +445,11 @@ static void test_save(void) {
     assert(w.cur_site->site_id == 1024 && w.cur_space->space_id == 2 && w.has_delta_file);
     assert(w.vm.space_ch[DS_SPCH_WATER] == 15 && ds_vm_rng_next(&w.vm) == next);
     assert(ds_world_lock_is_solved(&w, 0) && ds_world_lock_attempts(&w, 0) == 1);
+    DsDispatch lead;
+    assert(ds_world_enter(&w,4,0,0,0) && ds_world_dispatch(&w,&lead) && lead.state == DS_DISPATCH_PUBLISHED &&
+           lead.testimony);
+    assert(ds_world_enter(&w,4,0,1,0) && ds_world_dispatch(&w,&lead) && lead.state == DS_DISPATCH_SOLD &&
+           lead.testimony);
     assert(ds_world_enter(&w, 1, 0, 0, 2));
     assert(!ds_world_lock_is_solved(&w, 0) && w.vm.space_ch[DS_SPCH_POWER] == 100);
     assert(ds_world_enter(&w, 1, 0, 0, 1));
@@ -399,6 +481,10 @@ static void test_save(void) {
 static void test_autonomy(void) {
     assert(ds_world_enter(&w, 0, 0, 0, 0));
     assert(w.cur_lock && !ds_world_evidence(&w));
+    for (unsigned i=0;i<DS_PARTY_SIZE;++i)
+        assert(!w.vm.actors[i].base.level && !w.vm.actors[i].base.xp);
+    assert(w.vm.actors[3].base.tech_bits[0] & (1u << DS_TECH_SPARK));
+    assert(ds_vm_skill_rank(&w.vm.actors[0].base,DS_SK_MECHANISMS)==0);
     uint64_t rng = w.vm.rng_state;
     int coins = w.vm.currency[0];
     assert(!ds_party_act(&w, DS_CHALLENGE, msg, sizeof(msg)) && !ds_world_lock_attempts(&w, 0));
@@ -425,6 +511,8 @@ static void test_autonomy(void) {
     }
     assert(ds_party_act(&w, DS_CHALLENGE, msg, sizeof(msg)) && ds_world_lock_is_solved(&w, 0));
     assert(strstr(msg, "Tomas") && w.vm.currency[0] == coins + (int)w.cur_lock->reward_value);
+    uint32_t solved_xp=w.vm.actors[4].base.xp;
+    assert(solved_xp>=12 && ds_party_act(&w,DS_CHALLENGE,msg,sizeof(msg)) && w.vm.actors[4].base.xp==solved_xp);
     assert(ds_world_enter(&w, 0, 0, 1, 0));
     assert(ds_world_visited(&w, 1) == 1 && ds_world_visited(&w, 0) == 31);
     assert(ds_world_enter(&w, 1, 0, 0, 0));
@@ -434,19 +522,79 @@ static void test_autonomy(void) {
     w.vm.rng_state = 24; /* First roll 8, then two creatures. */
     assert(ds_party_journey(&w, DS_ROUTE, 0, msg, sizeof(msg)));
     assert(w.vm.actor_count == DS_PARTY_SIZE + 2 && w.vm.actors[5].is_foe);
-    assert(w.vm.actors[0].base.focus < w.vm.actors[0].base.focus_max);
-    assert(w.vm.actors[4].base.focus == w.vm.actors[4].base.focus_max);
+    DsCombatTrace trace;
+    enum DsCombatStatus status=ds_party_combat_trace(&w,DS_COMBAT_ADAPTIVE,&trace,msg,sizeof(msg));
+    assert(status == DS_COMBAT_ACTIVE || status == DS_COMBAT_VICTORY);
+    assert(trace.count && trace.count<=DS_COMBAT_MAX_BEATS);
+    const DsCombatBeat *last=&trace.beat[trace.count-1];
+    assert(trace.beat[0].setup[0] && last->result[0]);
+    assert(last->after.hp[DS_PARTY_SIZE]==w.vm.actors[DS_PARTY_SIZE].base.hp);
     w.vm.actors[1].base.hp -= 7;
-    assert(ds_party_act(&w, DS_RECOVER, msg, sizeof(msg)) && strstr(msg, "Field Triage"));
+    assert(ds_party_act(&w, DS_RECOVER, msg, sizeof(msg)) &&
+           (strstr(msg,"First Aid") || strstr(msg,"Field Triage")));
     assert(w.vm.vessel.supply == 16);
+}
+
+static void test_combat_progression(void) {
+    assert(ds_world_enter(&w,1,0,0,0));
+    w.vm.rng_state=24;
+    assert(ds_party_journey(&w,DS_ROUTE,0,msg,sizeof(msg)) && ds_party_threat(&w));
+    assert(w.vm.actor_count==DS_PARTY_SIZE+2);
+    int old_max=w.vm.actors[0].base.hp_max, old_focus=w.vm.actors[0].base.focus_max;
+    w.vm.actors[0].base.soak=0;
+    w.vm.actors[0].base.hp=w.vm.actors[0].base.hp_max;
+    for (unsigned i=0;i<DS_PARTY_SIZE;++i) {
+        w.vm.actors[i].base.xp=i ? 24 : 0;
+        w.vm.actors[i].base.level=0;
+        if (i) {
+            w.vm.actors[i].base.hp=0;
+            w.vm.actors[i].base.cond_mask=DS_COND_DOWNED;
+        }
+    }
+    unsigned pool=0;
+    for (unsigned i=DS_PARTY_SIZE;i<w.vm.actor_count;++i) {
+        w.vm.actors[i].base.hp=1;
+        w.vm.actors[i].base.guard=w.vm.actors[i].base.soak=0;
+        pool+=14+w.vm.actors[i].base.hp_max+w.cur_site->danger_tier/2;
+    }
+    w.combat_work[0]=1;
+    w.combat_work[1]=1;
+    assert(ds_world_save_delta(&w,0,0,0,0)==DS_BIN_OK);
+    ds_world_close(&w);
+    assert(ds_world_open(&w,NULL,7,NULL,NULL,NULL,NULL) && ds_party_threat(&w));
+    assert(w.combat_work[0]==1 && w.combat_work[1]==1);
+    DsCombatTrace trace={0};
+    enum DsCombatStatus status=DS_COMBAT_ACTIVE;
+    for (unsigned i=0;i<8 && status==DS_COMBAT_ACTIVE;++i)
+        status=ds_party_combat_trace(&w,DS_COMBAT_ENGAGE,&trace,msg,sizeof(msg));
+    assert(status==DS_COMBAT_VICTORY && trace.count>1 && trace.xp>0);
+    assert(trace.xp_award[0]==(3*pool+2)/4 && trace.xp_award[1]==(pool+2)/4);
+    assert(trace.beat[trace.count-2].after.xp[0]==0);
+    assert(trace.beat[trace.count-1].after.xp[0]==trace.xp_award[0]);
+    assert(w.vm.actors[2].base.xp==24 && !w.vm.actors[2].base.level);
+    assert(w.vm.actors[0].base.level==1 && w.vm.actors[0].base.hp_max==old_max+4 &&
+           w.vm.actors[0].base.focus_max==old_focus+2);
+    assert(ds_vm_skill_rank(&w.vm.actors[0].base,DS_SK_MECHANISMS)>0);
+    uint32_t xp=w.vm.actors[0].base.xp;
+    assert(ds_party_combat_step(&w,DS_COMBAT_ENGAGE,msg,sizeof(msg))==DS_COMBAT_NONE && w.vm.actors[0].base.xp==xp);
 }
 
 static void test_embedded_world(void) {
     /* Isolate saves even when this test is launched outside the runner. */
     assert(CreateDirectoryW(L"test profile Ω", NULL));
     assert(SetEnvironmentVariableW(L"LOCALAPPDATA", L"test profile Ω"));
+    uint16_t first_system = 0;
+    bool mixed_systems = false;
+    for (unsigned i = 0; i < 32 && !mixed_systems; ++i) {
+        assert(ds_world_open_default(&w, NULL, NULL, NULL, NULL));
+        assert(w.embedded && !w.has_delta_file && w.cur_level && w.cur_space->space_kind == DS_SPACE_HUB);
+        if (i == 0) first_system = w.system_id;
+        else mixed_systems = first_system != w.system_id;
+        ds_world_close(&w);
+    }
+    assert(mixed_systems);
     assert(ds_world_open(&w, NULL, 7, NULL, NULL, NULL, NULL));
-    assert(w.embedded && !w.has_delta_file && w.planet.body_id == 0);
+    assert(w.embedded && !w.has_delta_file && w.cur_space->space_kind == DS_SPACE_HUB);
     assert(!w.core.bin.map_handle && !w.sys.bin.map_handle);
     assert(GetFileAttributesW(L"test profile Ω\\DeepSky v3") == INVALID_FILE_ATTRIBUTES);
     for (uint16_t id = 0; id < 5; ++id) {
@@ -454,20 +602,43 @@ static void test_embedded_world(void) {
         assert(w.planet.body_id == id && !w.planet.bin.map_handle);
     }
     test_autonomy();
+    test_combat_progression();
     uint64_t rng=w.vm.rng_state;
     int hp=w.vm.actors[5].base.hp;
+    uint32_t xp=w.vm.actors[0].base.xp;
     assert(ds_world_save_delta(&w, 2, -1, 3, 1) == DS_BIN_OK);
     assert(strstr(w.save_path, "\\DeepSky v3\\journey-007-"));
     ds_world_close(&w);
     uint8_t hero, facing;
     int8_t x, y;
-    assert(ds_world_open(&w, NULL, 7, &hero, &x, &y, &facing));
+    assert(ds_world_open_default(&w, &hero, &x, &y, &facing) && w.system_id == 7);
     assert(w.has_delta_file && w.planet.body_id == 1 && w.cur_space->space_id == 1);
     assert(w.vm.rng_state==rng && w.vm.actor_count==7 && w.vm.actors[5].base.hp==hp);
+    assert(w.vm.actors[0].base.xp==xp && w.vm.actors[0].base.level==1);
     assert(ds_world_visited(&w,0)==3 && ds_world_evidence(&w)==9);
     assert(ds_world_enter(&w,0,0,0,0) && ds_world_visited(&w,0)==31 && ds_world_visited(&w,1)==1);
     assert(ds_world_evidence(&w)==15 && ds_world_lock_is_solved(&w,0));
     assert(hero == 2 && x == -1 && y == 3 && facing == 1);
+    uint64_t original_manifest=w.sys.bin.header->content_hash;
+    char original_save[sizeof(w.save_path)];
+    memcpy(original_save,w.save_path,sizeof(original_save));
+    ds_world_close(&w);
+    unsigned worlds=0;
+    const uint16_t *ids=ds_world_catalog(&worlds);
+    assert(ids && worlds==4 && ids[0]==7);
+    for(unsigned i=1;i<worlds;++i) {
+        assert(ds_world_open(&w,NULL,ids[i],NULL,NULL,NULL,NULL));
+        assert(!w.has_delta_file && w.sys.bin.header->content_hash!=original_manifest &&
+               strcmp(w.save_path,original_save) && w.cur_space->space_kind == DS_SPACE_HUB);
+        assert(ds_world_enter(&w,4,0,0,0) && !w.planet.bin.map_handle);
+        if (i==1) assert(ds_world_save_delta(&w,1,0,0,2)==DS_BIN_OK);
+        ds_world_close(&w);
+    }
+    assert(ds_world_open_default(&w,&hero,&x,&y,&facing) && w.has_delta_file &&
+           w.system_id == ids[1] && w.planet.body_id==4 && facing==2);
+    ds_world_close(&w);
+    assert(ds_world_open(&w,NULL,7,&hero,&x,&y,&facing) && w.has_delta_file &&
+           w.planet.body_id==1 && hero==2 && facing==1);
     ds_world_close(&w);
 }
 
@@ -476,6 +647,7 @@ int main(void) {
     test_interlocks();
     test_plans();
     test_starts();
+    test_combat_policy();
     test_stranded_routes();
     test_routes();
     test_index();

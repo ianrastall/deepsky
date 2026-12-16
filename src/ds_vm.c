@@ -92,6 +92,39 @@ uint32_t ds_vm_actor_materials(const DsVmState *vm, uint8_t actor_idx) {
     return bits;
 }
 
+uint32_t ds_vm_next_level_xp(unsigned level) {
+    if (level >= UINT8_MAX) return 0;
+    if (level < 3) return 25 * (level + 1);
+    unsigned steps = level - 2;
+    return steps * (200 + (steps - 1) * 25) / 2;
+}
+
+unsigned ds_vm_award_xp(DsHeroState *hero, uint32_t xp) {
+    unsigned previous = hero->level;
+    hero->xp += xp > UINT32_MAX - hero->xp ? UINT32_MAX - hero->xp : xp;
+    uint32_t next;
+    while ((next = ds_vm_next_level_xp(hero->level)) != 0 && hero->xp >= next) {
+        ++hero->level;
+        hero->hp_max += hero->hp_max <= INT16_MAX - 4 ? 4 : INT16_MAX - hero->hp_max;
+        hero->focus_max += hero->focus_max <= INT16_MAX - 2 ? 2 : INT16_MAX - hero->focus_max;
+    }
+    return hero->level - previous;
+}
+
+unsigned ds_vm_skill_level(unsigned skill) {
+    switch (skill) {
+    case DS_SK_STEALTH: case DS_SK_PILOT: case DS_SK_MECHANISMS:
+    case DS_SK_PHYSICK: case DS_SK_BROKER: case DS_SK_COMMAND:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+unsigned ds_vm_skill_rank(const DsHeroState *hero, unsigned skill) {
+    return skill < DS_SKILL_COUNT && hero->level >= ds_vm_skill_level(skill) ? hero->skills[skill] : 0;
+}
+
 bool ds_vm_available(const DsVmState *vm, uint8_t index) {
     if (index >= vm->actor_count || index >= DS_PARTY_SIZE) return false;
     const DsActor *a = &vm->actors[index];
@@ -109,11 +142,11 @@ uint8_t ds_vm_pick_specialist(const DsVmState *vm, uint8_t attr_id,
         const DsActor *a = &vm->actors[i];
         if (!ds_vm_available(vm, i)) continue;
         int32_t attr = (attr_id < DS_ATTR_COUNT) ? (int32_t)a->base.attrs[attr_id] : 0;
-        int32_t skil = (skill_id < DS_SKILL_COUNT) ? (int32_t)a->base.skills[skill_id] : 0;
+        int32_t skil = (int32_t)ds_vm_skill_rank(&a->base, skill_id);
         int32_t sc = attr + skil - (int32_t)a->base.strain;
         if (skil >= 2) ++qualified;
         if (best_idx == UINT8_MAX || sc > best_score || (sc == best_score && skill_id < DS_SKILL_COUNT &&
-                               skil > vm->actors[best_idx].base.skills[skill_id])) {
+                               skil > (int32_t)ds_vm_skill_rank(&vm->actors[best_idx].base, skill_id))) {
             best_score = sc;
             best_idx = i;
         }
@@ -284,6 +317,12 @@ static void exec_roll_test(DsVmState *vm, DsExecCtx *ctx, const DsEffectOp *op) 
     DsActor *actor = &vm->actors[ctx->actor_idx];
     uint8_t attr_id  = op->sub_op;
     uint8_t skill_id = (uint8_t)op->a;
+    if (!actor->is_foe && actor->base.level < ds_vm_skill_level(skill_id)) {
+        ctx->outcome = DS_OUT_FAIL;
+        ctx->margin = -10;
+        ctx->last_value = 0;
+        return;
+    }
 
     /* Check channel suppression */
     int8_t net_edge = (int8_t)(ctx->roll_edge + actor->queued_edge);
@@ -701,7 +740,7 @@ bool ds_vm_exec(DsVmState *vm, DsExecCtx *ctx,
                     if (vm->actors[i].base.tech_fam_tier < 7u) {
                         vm->actors[i].base.tech_fam_tier++;
                     }
-                    vm->actors[i].base.xp += (uint32_t)((op->b > 0) ? op->b : 0);
+                    if (op->b > 0) ds_vm_award_xp(&vm->actors[i].base, (uint32_t)op->b);
                 }
                 break;
             }
@@ -875,7 +914,7 @@ bool ds_vm_exec(DsVmState *vm, DsExecCtx *ctx,
 
 #ifdef DS_VM_SELFTEST
 
-extern const DsEffectOp g_seed_ops[78];
+extern const DsEffectOp g_seed_ops[DS_SEED_OP_COUNT];
 
 int main(void) {
     DsVmState vm;

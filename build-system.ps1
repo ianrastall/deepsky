@@ -133,6 +133,31 @@ if ($SkipCompile) {
 Write-Host "=== Stage 4: Standalone game and Windows icon ===" -ForegroundColor Cyan
 $BinDir = (Resolve-Path -LiteralPath $BinDir).Path
 $iconSrc = Join-Path (Split-Path -Parent $SrcDir) 'tools\make_icon.c'
+$extra = @(
+    @{ Id = 2; Seed = '0x454D4245524C414E'; Scale = 'quick' }
+    @{ Id = 3; Seed = '0x544944454D41524B'; Scale = 'standard' }
+    @{ Id = 4; Seed = '0x4641525245414348'; Scale = 'standard' }
+)
+$worldIds = @([int]$SystemId)
+$extraResources = for ($slot = 0; $slot -lt $extra.Count; $slot++) {
+    $spec = $extra[$slot]
+    $id = $spec.Id
+    if ($id -eq $SystemId) { $id += 100 }
+    $worldIds += $id
+    $packDir = Join-Path $absOut ('extra-{0:D3}' -f $id)
+    & $PSCommandPath -SkipCompile -SystemId $id -Scale $spec.Scale -WorldSeed $spec.Seed -BinDir $BinDir -OutDir $packDir | Out-Host
+    # Keep these blocks aligned with DS_EXTRA_WORLD_BASE and DS_EXTRA_WORLD_STRIDE.
+    $first = 1000 + 16 * $slot
+    $files = @(
+        ('system-{0:D3}.bin' -f $id)
+        'body-000-homeworld.bin', 'body-001-silt-moon.bin', 'body-002-cinder-belt.bin'
+        'body-003-hulk-vesper.bin', 'body-004-otherworld.bin'
+    )
+    for ($i=0; $i -lt $files.Count; $i++) {
+        $packFile=(Join-Path $packDir $files[$i]).Replace('\','/')
+        '{0} RCDATA "{1}"' -f ($first+$i),$packFile
+    }
+}
 Push-Location -LiteralPath $BinDir
 try {
     & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /MT $iconSrc /Fe:make_icon.exe
@@ -144,8 +169,11 @@ try {
     @(
         ('#define DS_SYSTEM_FILE "system-{0:D3}.bin"' -f $SystemId)
         '#include "deepsky.rc"'
+        ('DS_WORLD_INDEX RCDATA BEGIN {0} END' -f ($worldIds -join ', '))
+        $extraResources
     ) | Set-Content -LiteralPath 'world.rc' -Encoding ascii
-    & rc.exe /nologo /i $SrcDir /i $absOut /fo DeepSky.res world.rc
+    $fontDir = Join-Path $RootDir 'third_party\homebrew-fonts'
+    & rc.exe /nologo /i $SrcDir /i $absOut /i $fontDir /fo DeepSky.res world.rc
     if ($LASTEXITCODE) { throw 'Windows resource compilation failed' }
 
     $hudSrc = @(
@@ -160,7 +188,7 @@ try {
         (Join-Path $SrcDir "ds_datalog.c"),
         (Join-Path $SrcDir "coursetome_seed.c")
     )
-    & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /MT /DDS_BIN_WITH_SEED /DDS_HUD_MAIN /DDS_EMBEDDED_SYSTEM_ID=$SystemId `
+    & cl.exe /nologo /utf-8 /std:c17 /W4 /WX /O2 /MT /DDS_BIN_WITH_SEED /DDS_HUD_MAIN `
         @hudSrc DeepSky.res user32.lib gdi32.lib opengl32.lib /Fe:DeepSky.exe
     if ($LASTEXITCODE) { throw 'DeepSky.exe build failed' }
 } finally {

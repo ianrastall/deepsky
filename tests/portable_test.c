@@ -13,27 +13,27 @@ static BOOL CALLBACK check_hud(HWND window, LPARAM result) {
     return TRUE;
 }
 
-int main(void) {
+static int run_portable(wchar_t *command) {
     STARTUPINFOW start = {0};
     PROCESS_INFORMATION game = {0};
-    wchar_t profile[MAX_PATH];
-    DWORD n = GetFullPathNameW(L"isolated profile", MAX_PATH, profile, NULL);
-    if (!n || n >= MAX_PATH || !CreateDirectoryW(profile, NULL) ||
-        !SetEnvironmentVariableW(L"LOCALAPPDATA", profile))
-        return 1;
-
     start.cb = sizeof(start);
     start.dwFlags = STARTF_USESHOWWINDOW;
     start.wShowWindow = SW_HIDE;
-    if (!CreateProcessW(L"portable copy\\Renamed game.exe", NULL, NULL, NULL, FALSE, 0, NULL, L"portable copy",
+    if (!CreateProcessW(L"portable copy\\Renamed game.exe", command, NULL, NULL, FALSE, 0, NULL, L"portable copy",
                         &start, &game))
         return 1;
 
     HWND hud = NULL;
-    if (WaitForInputIdle(game.hProcess, 15000) == 0) EnumThreadWindows(game.dwThreadId, check_hud, (LPARAM)&hud);
+    ULONGLONG deadline = GetTickCount64() + 15000;
+    do {
+        EnumThreadWindows(game.dwThreadId, check_hud, (LPARAM)&hud);
+        if (hud || WaitForSingleObject(game.hProcess, 25) != WAIT_TIMEOUT) break;
+    } while (GetTickCount64() < deadline);
     int icons = hud && GetClassLongPtrW(hud, GCLP_HICON) && GetClassLongPtrW(hud, GCLP_HICONSM);
     DWORD code = 1;
     if (hud && PostMessageW(hud, WM_CLOSE, 0, 0) && WaitForSingleObject(game.hProcess, 5000) == WAIT_OBJECT_0) {
+        GetExitCodeProcess(game.hProcess, &code);
+    } else if (WaitForSingleObject(game.hProcess, 0) == WAIT_OBJECT_0) {
         GetExitCodeProcess(game.hProcess, &code);
     } else {
         TerminateProcess(game.hProcess, 1);
@@ -45,6 +45,16 @@ int main(void) {
         fprintf(stderr, "Portable launch failed (window=%p, icons=%d, exit=%lu)\n", (void *)hud, icons, code);
         return 1;
     }
-    puts("Portable EXE and window icons passed.");
+    return 0;
+}
+
+int main(void) {
+    wchar_t profile[MAX_PATH];
+    DWORD n=GetFullPathNameW(L"isolated profile",MAX_PATH,profile,NULL);
+    if (!n || n>=MAX_PATH || !CreateDirectoryW(profile,NULL) ||
+        !SetEnvironmentVariableW(L"LOCALAPPDATA",profile)) return 1;
+    wchar_t alternate[]=L"\"Renamed game.exe\" --world 3";
+    if (run_portable(NULL) || run_portable(alternate)) return 1;
+    puts("Portable EXE, embedded alternate world, and window icons passed.");
     return 0;
 }

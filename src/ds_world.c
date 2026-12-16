@@ -186,8 +186,29 @@ invalid:
     return false;
 }
 
-static bool mount_system(DsSystemView *sv, const char *path, uint16_t system_id, char *err, size_t err_cap) {
-    int rc = path ? ds_bin_open(&sv->bin, path) : ds_bin_open_resource(&sv->bin, DS_WORLD_DATA);
+const uint16_t *ds_world_catalog(unsigned *count) {
+    *count=0;
+    HRSRC resource=FindResourceW(NULL,MAKEINTRESOURCEW(DS_WORLD_INDEX),MAKEINTRESOURCEW(10));
+    if (!resource) return NULL;
+    DWORD bytes=SizeofResource(NULL,resource);
+    if (!bytes || bytes%sizeof(uint16_t) || bytes>DS_EMBEDDED_WORLDS_MAX*sizeof(uint16_t)) return NULL;
+    HGLOBAL loaded=LoadResource(NULL,resource);
+    const uint16_t *ids=loaded ? LockResource(loaded) : NULL;
+    if (ids) *count=bytes/sizeof(uint16_t);
+    return ids;
+}
+
+static uint16_t system_resource(unsigned slot) {
+    return slot ? (uint16_t)(DS_EXTRA_WORLD_BASE + (slot - 1) * DS_EXTRA_WORLD_STRIDE) : DS_WORLD_DATA;
+}
+
+static uint16_t body_resource(unsigned slot) {
+    return slot ? system_resource(slot) + 1 : DS_BODY_DATA;
+}
+
+static bool mount_system(DsSystemView *sv, const char *path, uint16_t system_id, uint16_t resource,
+                         char *err, size_t err_cap) {
+    int rc = path ? ds_bin_open(&sv->bin, path) : ds_bin_open_resource(&sv->bin, resource);
     if (!path) path = "embedded system";
     if (rc != DS_BIN_OK) {
         snprintf(err, err_cap, "system file open failed (rc=%d, win32=%lu): %s", rc, (unsigned long)GetLastError(), path);
@@ -302,40 +323,38 @@ static bool refresh_port_routes(const DsWorld *w, DsPlanetView *p) {
     return true;
 }
 
-static bool mount_planet(DsWorld *w, uint16_t body_id) {
-    if (w->planet.loaded && w->planet.body_id == body_id) return true;
-    if (body_id >= w->sys.body_count) return false;
-
-    const DsBodyManifest *bm = &w->sys.bodies[body_id];
-    const char *fname = ds_bin_str(&w->sys.bin, bm->bin_filename, NULL);
+static bool open_planet_bin(const DsSystemView *sys, const char *dir, uint16_t resource, uint16_t body_id,
+                            DsBinFile *bin, char *err, size_t err_cap) {
+    if (body_id >= sys->body_count || (!dir && body_id >= DS_EXTRA_WORLD_STRIDE - 1)) return false;
+    const DsBodyManifest *bm = &sys->bodies[body_id];
+    const char *fname = ds_bin_str(&sys->bin, bm->bin_filename, NULL);
     if (!fname || !fname[0]) return false;
 
     char full_path[512];
-    snprintf(full_path, sizeof(full_path), "%s\\%s", w->sys_dir, fname);
-
-    DsPlanetView next = {0};
-    if (w->embedded && body_id > UINT16_MAX - DS_BODY_DATA) return false;
-    int rc = w->embedded ? ds_bin_open_resource(&next.bin, (uint16_t)(DS_BODY_DATA + body_id))
-                         : ds_bin_open(&next.bin, full_path);
+    snprintf(full_path, sizeof(full_path), "%s%s%s", dir ? dir : "", dir ? "\\" : "", fname);
+    int rc = dir ? ds_bin_open(bin, full_path) : ds_bin_open_resource(bin, (uint16_t)(resource + body_id));
     if (rc != DS_BIN_OK) {
-        snprintf(w->last_err, sizeof(w->last_err), "planet open failed (rc=%d, win32=%lu): %s", rc, (unsigned long)GetLastError(), full_path);
+        snprintf(err, err_cap, "Planet open failed (rc=%d, win32=%lu): %s", rc, (unsigned long)GetLastError(), full_path);
         return false;
     }
-
-    /* Verify locked hash from system.bin */
+    uint16_t system_id = (uint16_t)sys->bin.header->self_id;
     if (bm->body_id != body_id ||
-        !ds_bin_matches_planet(&next.bin, w->sys.bin.header->world_seed, w->system_id, body_id)) {
-        snprintf(w->last_err, sizeof(w->last_err), "Wrong planet for system %u, body %u: %s",
-                 w->system_id, body_id, full_path);
-        ds_bin_close(&next.bin);
+        !ds_bin_matches_planet(bin, sys->bin.header->world_seed, system_id, body_id) ||
+        (uint32_t)bin->header->content_hash != bm->expected_hash32) {
+        snprintf(err, err_cap, "Planet identity or hash mismatch for system %u, body %u: %s",
+                 system_id, body_id, full_path);
+        ds_bin_close(bin);
         return false;
     }
-    uint32_t lo32 = (uint32_t)next.bin.header->content_hash;
-    if (lo32 != bm->expected_hash32) {
-        snprintf(w->last_err, sizeof(w->last_err), "planet hash mismatch (got 0x%08X, expected 0x%08X): %s", lo32, bm->expected_hash32, full_path);
-        ds_bin_close(&next.bin);
-        return false;
-    }
+    return true;
+}
+
+static bool mount_planet(DsWorld *w, uint16_t body_id) {
+    if (w->planet.loaded && w->planet.body_id == body_id) return true;
+    DsPlanetView next = {0};
+    if (!open_planet_bin(&w->sys, w->embedded ? NULL : w->sys_dir, w->embedded_body_resource, body_id, &next.bin,
+                         w->last_err, sizeof(w->last_err))) return false;
+    const char *fname = ds_bin_str(&w->sys.bin, w->sys.bodies[body_id].bin_filename, NULL);
 
     DsPlanetView *p = &next;
     p->loaded = true;
@@ -359,7 +378,7 @@ static bool mount_planet(DsWorld *w, uint16_t body_id) {
     p->locks     = (const DsLockQueryRec   *)ds_bin_section(&p->bin, DS_TAG_LOCK, sizeof(DsLockQueryRec),   &p->lock_count);
 
     if (!p->links || !valid_planet_layout(p) || !index_planet(p) || (body_id == 0 && !refresh_port_routes(w,p))) {
-        snprintf(w->last_err, sizeof(w->last_err), "Cannot validate or index planet tables: %s", full_path);
+        snprintf(w->last_err, sizeof(w->last_err), "Cannot validate or index planet tables: %s", fname);
         unmount_planet(p);
         return false;
     }
@@ -383,9 +402,16 @@ static bool mount_planet(DsWorld *w, uint16_t body_id) {
  * Default 5-Hero Party Creation
  * ========================================================================= */
 
+static void add_novice_techniques(const DsWorld *w, DsHeroState *h) {
+    if (w->core.tech_count > DS_TECH_WISPLIGHT && (h->calling_id == 3 || h->calling_id == 4))
+        h->tech_bits[0] |= (1u << DS_TECH_SPARK) | (1u << DS_TECH_WISPLIGHT);
+    if (w->core.tech_count > DS_TECH_FIRST_AID && h->skills[DS_SK_PHYSICK])
+        h->tech_bits[0] |= 1u << DS_TECH_FIRST_AID;
+}
+
 static void spawn_fresh_party(DsWorld *w) {
     static const char *names[5]   = { "Vera", "Kael", "Orin", "Sable", "Tomas" };
-    static const uint8_t calls[5] = { 2, 0, 1, 5, 3 };
+    static const uint8_t calls[5] = { 2, 0, 1, 4, 3 };
     static const uint8_t origs[5] = { 5, 3, 1, 2, 6 };
 
     DsVmState *vm = &w->vm;
@@ -411,14 +437,13 @@ static void spawn_fresh_party(DsWorld *w) {
         snprintf(a->base.name, sizeof(a->base.name), "%s", names[i]);
         a->base.calling_id    = cd->calling_id;
         a->base.origin_id     = od->origin_id;
-        a->base.level         = 3u;
         a->base.band          = cd->default_band;
         a->base.tech_fam_tier = (uint8_t)(2u + od->tech_fam_bonus);
         for (uint32_t k = 0u; k < DS_ATTR_COUNT; ++k) {
             a->base.attrs[k] = (uint8_t)(cd->base_attrs[k] + od->attr_mod[k]);
         }
         memcpy(a->base.skills, cd->base_skills, DS_SKILL_COUNT);
-        a->base.hp_max    = (int16_t)(12 + 2 * a->base.attrs[DS_ATTR_VIG] + 8);
+        a->base.hp_max    = (int16_t)(12 + 2 * a->base.attrs[DS_ATTR_VIG]);
         a->base.hp        = a->base.hp_max;
         a->base.focus_max = (int16_t)(5 + a->base.attrs[DS_ATTR_ACU]);
         a->base.focus     = a->base.focus_max;
@@ -431,6 +456,7 @@ static void spawn_fresh_party(DsWorld *w) {
             if (tid < 128u) a->base.tech_bits[tid / 32u] |= (1u << (tid % 32u));
         }
         if (i == 0u) a->base.tech_bits[22u / 32u] |= (1u << (22u % 32u));
+        add_novice_techniques(w, &a->base);
         for (int k = 0; k < 5; ++k) a->base.equip_item[k] = cd->kit_items[k];
         a->base.equip_item[5] = DS_NONE_U16;
     }
@@ -597,7 +623,11 @@ static uint32_t survey_slot(const DsWorld *w, uint64_t key) {
 
 uint64_t ds_world_visited(const DsWorld *w, uint16_t level) {
     if (!w->cur_site || level >= w->cur_site->level_count) return 0;
-    uint64_t key = survey_key((DsSurvey){w->cur_site->site_id, w->planet.body_id, level, 0});
+    return ds_world_visited_at(w, w->planet.body_id, w->cur_site->site_id, level);
+}
+
+uint64_t ds_world_visited_at(const DsWorld *w, uint16_t body, uint32_t site, uint16_t level) {
+    uint64_t key = survey_key((DsSurvey){site, body, level, 0});
     uint32_t at = survey_slot(w, key);
     return at < w->survey_count && survey_key(w->surveys[at]) == key ? w->surveys[at].rooms : 0;
 }
@@ -622,6 +652,8 @@ static bool record_visit(DsWorld *w, DsSurvey v) {
     ++w->survey_count;
     return true;
 }
+
+#include "ds_dispatch.inc"
 
 bool ds_world_enter(DsWorld *w, uint16_t body_id, uint32_t site_id,
                     uint16_t level_id, uint16_t space_id) {
@@ -666,8 +698,10 @@ bool ds_world_enter(DsWorld *w, uint16_t body_id, uint32_t site_id,
         return false;
     }
     DsWorldCoord old = w->vm.party_coord;
-    if (old.body_id != body_id || old.site_id != site_id || old.level_id != level_id || old.space_id != space_id)
+    if (old.body_id != body_id || old.site_id != site_id || old.level_id != level_id || old.space_id != space_id) {
         w->vm.actor_count = DS_PARTY_SIZE;
+        memset(w->combat_work, 0, sizeof(w->combat_work));
+    }
     /* Update party_coord and apply persistent DsDeltaSpace channels if modified */
     w->vm.party_coord.system_id = w->system_id;
     w->vm.party_coord.body_id   = body_id;
@@ -780,6 +814,7 @@ static bool load_delta_if_present(DsWorld *w, const char *delta_path,
 
     for (uint32_t i = 0u; i < DS_PARTY_SIZE; ++i) {
         w->vm.actors[i].base      = heroes[i];
+        add_novice_techniques(w, &w->vm.actors[i].base);
         w->vm.actors[i].base.name[sizeof(heroes[i].name) - 1u] = '\0';
         w->vm.actors[i].is_active = 1u;
         w->vm.actors[i].is_foe    = 0u;
@@ -805,6 +840,14 @@ static bool load_delta_if_present(DsWorld *w, const char *delta_path,
             (i && survey_key(maps[i - 1]) >= survey_key(maps[i])) || !record_visit(w, maps[i]))
             goto invalid_history;
     }
+    const DsDispatchRecord *dispatches = ds_bin_section(&dbin, DS_TAG_DDSP, sizeof(DsDispatchRecord), &count);
+    if (!dispatches && ds_bin_section(&dbin, DS_TAG_DDSP, 0, NULL)) goto invalid_history;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (dispatches[i].body >= w->sys.body_count || dispatches[i].state < DS_DISPATCH_FOUND ||
+            dispatches[i].state > DS_DISPATCH_SOLD ||
+            (i && dispatch_key(dispatches[i - 1]) >= dispatch_key(dispatches[i])) ||
+            !put_dispatch(w, dispatches[i])) goto invalid_history;
+    }
     count = 0;
     if (!load_array(&dbin, DS_TAG_DFOE, vm->actors + DS_PARTY_SIZE, &count, sizeof(DsActor), 2))
         goto invalid_history;
@@ -814,12 +857,15 @@ static bool load_delta_if_present(DsWorld *w, const char *delta_path,
         foe->base.name[sizeof(foe->base.name) - 1] = 0;
     }
     vm->actor_count = (uint8_t)(DS_PARTY_SIZE + count);
+    uint32_t work_count = 0;
+    if (!load_array(&dbin, DS_TAG_DCX, w->combat_work, &work_count, sizeof(uint32_t), DS_PARTY_SIZE) ||
+        (work_count && (work_count != DS_PARTY_SIZE || !count))) goto invalid_history;
     w->has_delta_file = true;
     w->last_save_hash = dbin.header->content_hash;
     ds_bin_close(&dbin);
     return true;
 invalid_history:
-    snprintf(w->last_err, sizeof(w->last_err), "Invalid exploration or encounter record.");
+    snprintf(w->last_err, sizeof(w->last_err), "Invalid exploration, dispatch or encounter record.");
     ds_bin_close(&dbin);
     return false;
 }
@@ -871,9 +917,15 @@ int ds_world_save_delta(DsWorld *w, uint8_t focused_hero, int8_t pos_x, int8_t p
     ds_bin_writer_add(&wr, DS_TAG_PRTY, sizeof(DsHeroState),      DS_PARTY_SIZE,          heroes,              0u);
     if (w->survey_count)
         ds_bin_writer_add(&wr, DS_TAG_DMAP, sizeof(DsSurvey), w->survey_count, w->surveys, 0u);
+    if (w->dispatch_count &&
+        !ds_bin_writer_add(&wr, DS_TAG_DDSP, sizeof(DsDispatchRecord), w->dispatch_count, w->dispatches, 0u))
+        return DS_BIN_ERR_IO;
     if (w->vm.actor_count > DS_PARTY_SIZE)
         ds_bin_writer_add(&wr, DS_TAG_DFOE, sizeof(DsActor), w->vm.actor_count - DS_PARTY_SIZE,
                           w->vm.actors + DS_PARTY_SIZE, 0u);
+    if (w->vm.actor_count > DS_PARTY_SIZE &&
+        !ds_bin_writer_add(&wr, DS_TAG_DCX, sizeof(uint32_t), DS_PARTY_SIZE, w->combat_work, 0u))
+        return DS_BIN_ERR_IO;
     ds_bin_writer_add(&wr, DS_TAG_DSPC, sizeof(DsDeltaSpace),     w->dspace_count,        w->dspaces,          0u);
     ds_bin_writer_add(&wr, DS_TAG_DLAW, sizeof(DsDeltaLaw),       w->vm.law_count,        w->vm.laws,          0u);
     ds_bin_writer_add(&wr, DS_TAG_DTRM, sizeof(DsDeltaTerm),      w->dterm_count,         w->dterms,           0u);
@@ -896,6 +948,9 @@ int ds_world_save_delta(DsWorld *w, uint8_t focused_hero, int8_t pos_x, int8_t p
 
 static void release_world(DsWorld *w) {
     free(w->surveys);
+    free(w->dispatches);
+    w->dispatches = NULL;
+    w->dispatch_count = w->dispatch_capacity = 0;
     w->surveys = NULL;
     w->survey_count = w->survey_capacity = 0;
     unmount_planet(&w->planet);
@@ -904,36 +959,90 @@ static void release_world(DsWorld *w) {
     ds_dl_free(&w->datalog);
 }
 
-/* The world seed controls geography. Independent OS randomness chooses one
- * real ground-floor hub uniformly, without advancing the simulation RNG. */
-static bool start_homeworld(DsWorld *w) {
+static bool validate_homeworld_start(DsWorld *w) {
     if (!mount_planet(w, 0)) return false;
-    const DsPlanetView *p = &w->planet;
-    const DsPortRoutes *r = &p->routes;
+    const DsPortRoutes *r = &w->planet.routes;
     if (!r->hubs || !r->launch || r->reachable != r->locations) {
         snprintf(w->last_err, sizeof(w->last_err), "Homeworld lacks a starting hub or a connected launch port.");
         return false;
     }
-    unsigned int draw;
-    uint32_t discard = (0u - r->hubs) % r->hubs;
-    do {
-        if (rand_s(&draw) != 0) {
-            snprintf(w->last_err, sizeof(w->last_err), "Could not select a random starting hub.");
-            return false;
-        }
-    } while (draw < discard);
-    w->vm.rng_state = wmix64(w->vm.rng_state ^ draw);
-    uint32_t rank = draw % r->hubs;
-    for (uint32_t i = 0; i < p->site_count; ++i) {
-        if (!p->sites[i].level_count) continue;
-        if (rank == 0) return ds_world_enter(w, 0, i, 0, 0);
-        --rank;
-    }
-    return false;
+    return true;
 }
 
-bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
-                   uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing) {
+/* After each body, the selected hub is uniform over all rooms seen so far.
+ * Sample by room count so a small body has the same odds per hub as a large one. */
+static bool sample_system_hubs(DsWorld *w, const DsSystemView *sys, const char *dir, uint16_t resource,
+                               uint32_t *seen, DsWorldCoord *selected) {
+    for (uint32_t body = 0; body < sys->body_count; ++body) {
+        DsBinFile bin = {0};
+        if (!open_planet_bin(sys, dir, resource, (uint16_t)body, &bin, w->last_err, sizeof(w->last_err))) return false;
+        uint32_t count;
+        const DsSpaceRec *rooms = ds_bin_section(&bin, DS_TAG_SPCE, sizeof(DsSpaceRec), &count);
+        if (!rooms) {
+            snprintf(w->last_err, sizeof(w->last_err), "Missing room table for system %u, body %u.",
+                     (unsigned)sys->bin.header->self_id, body);
+            ds_bin_close(&bin);
+            return false;
+        }
+        uint32_t hubs = 0;
+        for (uint32_t i = 0; i < count; ++i) hubs += rooms[i].space_kind == DS_SPACE_HUB;
+        if (hubs > UINT32_MAX - *seen) {
+            snprintf(w->last_err, sizeof(w->last_err), "Too many hubs in the starting pool.");
+            ds_bin_close(&bin);
+            return false;
+        }
+        if (hubs) {
+            *seen += hubs;
+            unsigned draw;
+            uint32_t discard = (0u - *seen) % *seen;
+            do {
+                if (rand_s(&draw) != 0) {
+                    snprintf(w->last_err, sizeof(w->last_err), "Could not select a random starting hub.");
+                    ds_bin_close(&bin);
+                    return false;
+                }
+            } while (draw < discard);
+            uint32_t rank = draw % *seen;
+            if (rank < hubs)
+                for (uint32_t i = 0; i < count; ++i)
+                    if (rooms[i].space_kind == DS_SPACE_HUB && rank-- == 0) {
+                        *selected = (DsWorldCoord){.system_id = (uint16_t)sys->bin.header->self_id,
+                                                   .body_id = (uint16_t)body,
+                                                   .site_id = rooms[i].site_id,
+                                                   .level_id = rooms[i].level_id,
+                                                   .space_id = rooms[i].space_id};
+                        break;
+                    }
+        }
+        ds_bin_close(&bin);
+    }
+    return true;
+}
+
+static bool start_at_hub(DsWorld *w, const DsWorldCoord *chosen) {
+    if (!validate_homeworld_start(w)) return false;
+    DsWorldCoord hub;
+    if (chosen) hub = *chosen;
+    else {
+        uint32_t seen = 0;
+        if (!sample_system_hubs(w, &w->sys, w->embedded ? NULL : w->sys_dir, w->embedded_body_resource, &seen,
+                                &hub)) return false;
+        if (!seen) {
+            snprintf(w->last_err, sizeof(w->last_err), "No pre-generated hub rooms in this system.");
+            return false;
+        }
+    }
+    unsigned int draw;
+    if (rand_s(&draw) != 0) {
+        snprintf(w->last_err, sizeof(w->last_err), "Could not seed the new journey.");
+        return false;
+    }
+    w->vm.rng_state = wmix64(w->vm.rng_state ^ draw);
+    return ds_world_enter(w, hub.body_id, hub.site_id, hub.level_id, hub.space_id);
+}
+
+static bool open_world(DsWorld *w, const char *sys_dir, uint16_t system_id, const DsWorldCoord *chosen,
+                       uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing) {
     memset(w, 0, sizeof(*w));
     w->embedded = sys_dir == NULL;
     if (sys_dir && strlen(sys_dir) >= sizeof(w->sys_dir)) {
@@ -942,6 +1051,19 @@ bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
     }
     if (sys_dir) snprintf(w->sys_dir, sizeof(w->sys_dir), "%s", sys_dir);
     w->system_id = system_id;
+
+    uint16_t resource = DS_WORLD_DATA;
+    if (w->embedded) {
+        unsigned count=0, slot=0;
+        const uint16_t *ids=ds_world_catalog(&count);
+        while (slot<count && ids[slot]!=system_id) ++slot;
+        if (slot==count) {
+            snprintf(w->last_err,sizeof(w->last_err),"World %u is not embedded in this build.",system_id);
+            return false;
+        }
+        resource = system_resource(slot);
+        w->embedded_body_resource = body_resource(slot);
+    }
 
     if (!ds_dl_init(&w->datalog, 256u)) return false;
 
@@ -952,7 +1074,8 @@ bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
         snprintf(sys_path, sizeof(sys_path), "%s\\system-%03u.bin", sys_dir, (unsigned)system_id);
         snprintf(w->save_path, sizeof(w->save_path), "%s\\journey.delta", sys_dir);
     }
-    if (!mount_system(&w->sys, sys_dir ? sys_path : NULL, system_id, w->last_err, sizeof(w->last_err))) goto fail;
+    if (!mount_system(&w->sys, sys_dir ? sys_path : NULL, system_id, resource,
+                      w->last_err, sizeof(w->last_err))) goto fail;
     if (!mount_core(&w->core, sys_dir ? core_path : NULL, w->last_err, sizeof(w->last_err))) goto fail;
     if (w->embedded && !local_save_path(w, false, &missing)) {
         snprintf(w->last_err, sizeof(w->last_err), "Cannot access the DeepSky v3 save folder in Local AppData.");
@@ -963,7 +1086,7 @@ bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
 
     if (!missing && !load_delta_if_present(w, w->save_path, out_focused_hero, out_pos_x, out_pos_y, out_facing)) goto fail;
     if (!w->has_delta_file) {
-        if (start_homeworld(w)) return true;
+        if (start_at_hub(w, chosen)) return true;
         goto fail;
     }
     DsWorldCoord pos = w->vm.party_coord;
@@ -972,6 +1095,66 @@ bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
 fail:
     release_world(w);
     return false;
+}
+
+bool ds_world_open(DsWorld *w, const char *sys_dir, uint16_t system_id,
+                   uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y, uint8_t *out_facing) {
+    return open_world(w, sys_dir, system_id, NULL, out_focused_hero, out_pos_x, out_pos_y, out_facing);
+}
+
+bool ds_world_open_default(DsWorld *w, uint8_t *out_focused_hero, int8_t *out_pos_x, int8_t *out_pos_y,
+                           uint8_t *out_facing) {
+    memset(w, 0, sizeof(*w));
+    unsigned count;
+    const uint16_t *ids = ds_world_catalog(&count);
+    if (!count) {
+        snprintf(w->last_err, sizeof(w->last_err), "No systems are embedded in this build.");
+        return false;
+    }
+    FILETIME latest = {0};
+    uint16_t resume = ids[0];
+    bool found = false;
+    for (unsigned slot = 0; slot < count; ++slot) {
+        w->system_id = ids[slot];
+        bool ok = mount_system(&w->sys, NULL, ids[slot], system_resource(slot), w->last_err, sizeof(w->last_err));
+        bool missing = false;
+        if (ok && !local_save_path(w, false, &missing)) {
+            snprintf(w->last_err, sizeof(w->last_err), "Cannot access the DeepSky v3 save folder in Local AppData.");
+            ok = false;
+        }
+        ds_bin_close(&w->sys.bin);
+        if (!ok) return false;
+        if (missing) continue;
+        wchar_t path[1024];
+        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, w->save_path, -1, path, _countof(path))) return false;
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (!GetFileAttributesExW(path, GetFileExInfoStandard, &info)) {
+            if (GetLastError() == ERROR_FILE_NOT_FOUND) continue;
+            snprintf(w->last_err, sizeof(w->last_err), "Cannot inspect the saved journey for system %u.", ids[slot]);
+            return false;
+        }
+        if (!found || CompareFileTime(&info.ftLastWriteTime, &latest) > 0) {
+            found = true;
+            latest = info.ftLastWriteTime;
+            resume = ids[slot];
+        }
+    }
+    if (found) return ds_world_open(w, NULL, resume, out_focused_hero, out_pos_x, out_pos_y, out_facing);
+
+    uint32_t seen = 0;
+    DsWorldCoord hub;
+    for (unsigned slot = 0; slot < count; ++slot) {
+        DsSystemView sys = {0};
+        bool ok = mount_system(&sys, NULL, ids[slot], system_resource(slot), w->last_err, sizeof(w->last_err)) &&
+                  sample_system_hubs(w, &sys, NULL, body_resource(slot), &seen, &hub);
+        ds_bin_close(&sys.bin);
+        if (!ok) return false;
+    }
+    if (!seen) {
+        snprintf(w->last_err, sizeof(w->last_err), "No pre-generated hub rooms in the embedded systems.");
+        return false;
+    }
+    return open_world(w, NULL, hub.system_id, &hub, out_focused_hero, out_pos_x, out_pos_y, out_facing);
 }
 
 void ds_world_close(DsWorld *w) {
@@ -1141,6 +1324,7 @@ bool ds_world_inspect_space(DsWorld *w, uint8_t hero_idx, char *out_msg, size_t 
     uint32_t added_before = w->dterm_count;
 
     if (w->cur_lock && w->cur_space->level_id == w->cur_lock->level_id) {
+        unsigned earlier=ds_world_evidence(w);
         unsigned room = w->cur_space->space_id;
         if (room >= 1 && room <= 3) {
             unsigned bits = (ds_world_evidence(w) & 7u) | (1u << (room - 1));
@@ -1163,6 +1347,7 @@ bool ds_world_inspect_space(DsWorld *w, uint8_t hero_idx, char *out_msg, size_t 
             ds_vm_exec(&w->vm, &ctx, &learn, 1u);
         }
         rebuild_clue_prose(w);
+        if (ds_world_evidence(w)!=earlier) ds_vm_award_xp(&w->vm.actors[hero_idx].base,2);
         snprintf(out_msg, msg_cap, "%s (+%u ledger terms)",
                  w->clue_prose[0] ? w->clue_prose : "Site surveyed.",
                  w->dterm_count - added_before);

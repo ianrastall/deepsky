@@ -4,19 +4,20 @@ static void passage3d(unsigned id, float x, float z) {
     const DsExitView *e = &scene.w->exits[id];
     bool stair = e->way == 4 || e->way == 5, shut = e->state == 1 || e->state == 2;
     bool archway = scene.region == RIDGE || scene.region == MINE || scene.region == COURT;
+    unsigned trim = DOOR_NORTH + scene.wall, stone = DOOR_NORTH_PALE + scene.wall;
     float r = .90f, y = archway ? 1.85f : 2.58f;
     float end = z + 4.2f;
     for (int j = -1; j <= 1; j += 2) {
         float a = x + j * r;
-        face(WASH, v(a, 0, z), v(a, y, z), v(a, y, end), v(a, 0, end));
+        face(stone, v(a, 0, z), v(a, y, z), v(a, y, end), v(a, 0, end));
         for (int k = 0; k < 5; ++k) {
             float d = z + k * .96f;
-            block(WASH, LINE, a, 0, d, .11f, y, .15f);
+            block(k % 2 ? stone : trim, LINE, a, 0, d, .11f, y, .15f);
             if (j == 1) {
                 if (archway)
-                    arch(x, y, d, r - .055f, .144f, 15);
+                    arch(x, y, d, r - .055f, .144f, 15, stone, trim);
                 else
-                    block(WASH, LINE, x, y - .1f, d, 2 * r, .18f, .15f);
+                    block(k % 2 ? stone : trim, LINE, x, y - .1f, d, 2 * r, .18f, .15f);
             }
             if (scene.detail) {
                 float ix = a - j * .035f;
@@ -28,41 +29,54 @@ static void passage3d(unsigned id, float x, float z) {
                 if (k > 0 && k % 2 == 0) block(PAPER, INK, ix, y - .47f, d + .34f, .12f, .28f, .20f);
             }
         }
-        block(WASH, INK, a + .12f * j, 0, z - .09f, .32f, y, .35f);
         for (int k = 0; k < 7; ++k)
-            block(PAPER, LINE, a + .12f * j, k * y / 7, z - .12f, .35f, y / 7 - .015f, .36f);
-        for (int k = 0; k < 2; ++k) block(SHADE, INK, a + .12f * j, k ? y - .14f : 0, z - .12f, .44f, .14f, .4f);
+            block(k % 2 ? stone : trim, LINE, a + .12f * j, k * y / 7, z - .12f, .35f, y / 7 - .015f, .36f);
+        for (int k = 0; k < 2; ++k)
+            block(stair ? METAL : BRASS, INK, a + .12f * j, k ? y - .14f : 0, z - .12f, .44f, .14f, .4f);
     }
     if (archway)
-        arch(x, y, z - .31f, r - .04f, .34f, 17);
+        arch(x, y, z - .31f, r - .04f, .34f, 17, trim, stone);
     else {
-        block(WASH, INK, x, y - .1f, z - .13f, 2.48f, .35f, .42f);
+        block(trim, INK, x, y - .1f, z - .13f, 2.48f, .35f, .42f);
         for (int j = -1; j <= 1; j += 2)
             beam(v(x + j * .9f, y - .6f, z - .37f), v(x + j * .42f, y - .1f, z - .37f), .068f);
     }
-    float crest = archway ? y + r + .19f : y + .12f;
-    dial(x, crest, z - .41f, .164f, PAPER, INK, 0);
-    dial(x, crest, z - .416f, .10f, WASH, LINE, e->one_way ? 3 : 8);
-    block(WASH, INK, x, -.1f, z - .24f, 2.45f, .16f, .44f);
-    face(WASH, v(x - r, 0, z), v(x + r, 0, z), v(x + r, 0, end), v(x - r, 0, end));
+    float crest = archway ? y + r + .16f : y + .12f;
+    float plaque_z = z - .43f;
+    plate(stair ? METAL : x > .01f ? BRASS : stone, INK, x - .36f, crest - .16f, plaque_z, x + .36f, crest + .18f);
+    /* One to four inlays remain distinguishable without the compass colors. */
+    int marks = (int)scene.wall + 1;
+    for (int i = 0; i < marks; ++i) {
+        float a = x + (i - (marks - 1) * .5f) * .15f;
+        float h = .085f + (stair ? .02f * i : 0);
+        plate(trim, LINE, a - .047f, crest - .086f, plaque_z - .01f, a + .047f, crest + h);
+    }
+    if (e->one_way) {
+        V a = v(x - .13f, crest - .18f, plaque_z), b = v(x + .13f, crest - .18f, plaque_z);
+        V tip = v(x, crest - .32f, plaque_z);
+        face(trim, a, b, tip, tip);
+        frame(INK, a, b, tip, tip);
+    }
+    block(trim, INK, x, -.1f, z - .24f, 2.45f, .16f, .44f);
+    face(stone, v(x - r, 0, z), v(x + r, 0, z), v(x + r, 0, end), v(x - r, 0, end));
     for (int k = 0; k < 12; ++k) {
         float t = z + .18f + k * .32f;
         if (stair)
-            block(WASH, LINE, x, 0, t, 1.78f, (k + 1) * .115f, .32f);
+            block(k % 2 ? stone : METAL, LINE, x, 0, t, 1.78f, (k + 1) * .115f, .32f);
         else
             line(FAINT, x - r, .005f, t, x + r, .005f, t);
     }
-    if (scene.detail && !stair)
+    if (!stair)
         for (int j = -1; j <= 1; j += 2) {
-            line(LINE, x + j * .73f, .009f, z, x + j * .73f, .009f, end);
-            line(FAINT, x + j * .66f, .009f, z, x + j * .66f, .009f, end);
-            for (int k = 0; k < 12; ++k) {
+            float a = x + j * .63f, b = x + j * .78f;
+            face(trim, v(a, .009f, z), v(b, .009f, z), v(b, .009f, end), v(a, .009f, end));
+            for (int k = 0; scene.detail && k < 12; ++k) {
                 float d = z + .22f + k * .32f;
                 line(LINE, x + j * .68f, .012f, d, x + j * .82f, .012f, d + .075f);
             }
         }
     if (shut) {
-        plate(SHADE, INK, x - r, 0, z, x + r, y + .1f);
+        plate(METAL, INK, x - r, 0, z, x + r, y + .1f);
         for (int j = -5; j <= 5; ++j) line(LINE, x + j * .15f, 0, z, x + j * .15f, y, z);
         block(DEEP, INK, x, .85f, z - .08f, 1.8f, .17f, .12f);
     }
@@ -116,7 +130,7 @@ static void wall_panels(float half, float z, float h, const float *doors, int co
             plate(WASH, LINE, l, .58f, z, r, low);
             plate(WASH, LINE, l, high, z, r, h);
             frame(INK, v(l, low, z - .02f), v(r, low, z - .02f), v(r, high, z - .02f), v(l, high, z - .02f));
-            block(WASH, LINE, px, low - .12f, z - .10f, 2.37f, .115f, .27f);
+            block(METAL, LINE, px, low - .12f, z - .10f, 2.37f, .115f, .27f);
             for (int j = -1; j <= 1; j += 2)
                 line(LINE, px + j * .37f, low, z - .025f, px + j * .37f, high, z - .025f);
         } else {
@@ -177,7 +191,7 @@ static void elevation3d(float half, float depth, float h) {
     block(WASH, INK, 0, h - .38f, z - .22f, 2 * half, .38f, .46f);
     block(SHADE, LINE, 0, h - .42f, z - .22f, 2 * half, .085f, .59f);
     for (int i = -8; i <= 8; ++i) block(WASH, LINE, i * half / 9, h - .30f, z - .5f, .15f, .18f, .10f);
-    face(WASH, v(-half, h, z), v(half, h, z), v(0, h + 1.6f, 0), v(0, h + 1.6f, 0));
+    face(SHADE, v(-half, h, z), v(half, h, z), v(0, h + 1.6f, 0), v(0, h + 1.6f, 0));
     for (int i = -4; i <= 4; ++i) {
         V point = v(i * half / 4, h, z);
         edge(LINE, point, v(0, h + 1.6f, 0));
@@ -207,7 +221,7 @@ static void distant(float z) {
             if (ds_door_bearing(scene.w, i) == (int)scene.wall) ++doors;
         float centre = (doors ? scene.rx * .69f : 0) * distant_z / z;
         float altitude = 1.65f + 1.1f * distant_z / z;
-        dial(centre, altitude, distant_z, 3.1f, WASH, INK, 0);
+        dial(centre, altitude, distant_z, 3.1f, GLASS, INK, 0);
         for (int j = -3; j <= 3; ++j) {
             float y = .65f * j, span = sqrtf(8.7f - y * y);
             line(FAINT, centre - span, altitude + y, distant_z - .01f, centre + span, altitude + y,
@@ -225,7 +239,7 @@ static void distant(float z) {
         }
         return;
     }
-    face(WASH, v(-38, -.35f, z), v(38, -.35f, z), v(38, -.35f, z + 48), v(-38, -.35f, z + 48));
+    face(WATER, v(-38, -.35f, z), v(38, -.35f, z), v(38, -.35f, z + 48), v(-38, -.35f, z + 48));
     for (int i = 0; i < 150; ++i) {
         float a = 50 * (noise(i) - .5f), b = z + 36 * noise(i + 190);
         line(FAINT, a, -.34f, b, a + 1.25f, -.34f, b);
@@ -236,14 +250,15 @@ static void distant(float z) {
     }
 }
 static void bookcase(float x, float z, float h, float width) {
-    block(WASH, INK, x, 0, z, width, h, .25f);
+    block(WOOD_DARK, INK, x, 0, z, width, h, .25f);
     for (int row = 0; row < 5; ++row) {
         float y = .25f + row * (h - .4f) / 5;
-        block(SHADE, INK, x, y, z - .23f, width + .09f, .075f, .6f);
+        block(WOOD, INK, x, y, z - .23f, width + .09f, .075f, .6f);
         float at = x - width * .46f;
         for (int i = 0; i < 14 && at < x + width * .41f; ++i) {
             float s = .09f + .12f * noise(i + row * 17), top = .20f + .30f * noise(i + row * 22);
-            block(i % 3 ? PAPER : SHADE, LINE, at + s * .5f, y + .08f, z - .27f, s - .016f, top, .32f);
+            unsigned binding = BOOK_RED + (mix(scene.seed + i + 17 * row + 97 * scene.wall) % 4);
+            block(binding, LINE, at + s * .5f, y + .08f, z - .27f, s - .016f, top, .32f);
             line(FAINT, at + .02f, y + .23f, z - .44f, at + s - .02f, y + .23f, z - .44f);
             if (scene.detail && i % 3 != 1)
                 for (int j = 0; j < 3; ++j) {
@@ -253,7 +268,7 @@ static void bookcase(float x, float z, float h, float width) {
             at += s;
         }
     }
-    block(DEEP, INK, x, h - .16f, z - .16f, width + .18f, .18f, .49f);
+    block(WOOD_DARK, INK, x, h - .16f, z - .16f, width + .18f, .18f, .49f);
     if (scene.detail) {
         for (int j = -1; j <= 1; j += 2) {
             float end = x + j * (width * .5f - .036f);
@@ -268,22 +283,22 @@ static void bookcase(float x, float z, float h, float width) {
     }
 }
 static void control_panel(float x, float z) {
-    block(SHADE, INK, x, 0, z, 1.5f, 2.7f, .5f);
+    block(METAL, INK, x, 0, z, 1.5f, 2.7f, .5f);
     for (int j = -1; j <= 1; j += 2) {
         beam(v(x + j * .62f, .14f, z - .34f), v(x + j * .62f, 2.9f, z - .34f), .08f);
         beam(v(x + j * .62f, 2.9f, z - .34f), v(x + j * 1.19f, 3.32f, z - .59f), .08f);
         beam(v(x + j * 1.19f, 3.32f, z - .59f), v(x + j * 1.19f, scene.high, z - .59f), .08f);
-        dial(x + j * .42f, 2.28f, z - .266f, .145f, PAPER, INK, 6);
+        dial(x + j * .42f, 2.28f, z - .266f, .145f, LAMP, INK, 6);
     }
     float r = .51f, zf = z - .57f, y = 1.43f;
-    dial(x, y, zf, r, PAPER, INK, 0);
+    dial(x, y, zf, r, BRASS, INK, 0);
     dial(x, y, zf - .016f, r * .86f, TONES, INK, 0);
     for (int i = 0; i < 6; ++i) {
         float a = 2 * PI * (i + (scene.switched ? .5f : 0)) / 6;
         edge(INK, v(x, y, zf - .03f), arc(x, y, zf - .03f, r * .86f, a));
     }
-    dial(x, y, zf - .046f, .13f, SHADE, INK, 0);
-    block(scene.switched ? DEEP : PAPER, INK, x, .34f, z - .31f, .64f, .24f, .09f);
+    dial(x, y, zf - .046f, .13f, GLASS, INK, 0);
+    block(scene.switched ? BOOK_GREEN : BOOK_RED, INK, x, .34f, z - .31f, .64f, .24f, .09f);
     if (scene.detail) {
         for (int j = -1; j <= 1; j += 2)
             for (int k = 0; k < 8; ++k) dial(x + j * .63f, .34f + k * .27f, z - .285f, .027f, SHADE, INK, 0);
@@ -298,16 +313,16 @@ static void scope(float x, float z) {
     drum(x, 0, z, .62f, .2f, INK, 4);
     drum(x, .2f, z, .26f, 1.64f, INK, 3);
     V a = v(x - 1.0f, 1.62f, z - .45f), b = v(x + .68f, 3.13f, z + .21f);
-    tube(a, b, .19f, SHADE);
-    tube(Vector3Lerp(a, b, .39f), b, .30f, DEEP);
-    tube(Vector3Lerp(a, b, .84f), Vector3Lerp(a, b, 1.02f), .37f, DEEP);
+    tube(a, b, .19f, METAL, SHADE);
+    tube(Vector3Lerp(a, b, .39f), b, .30f, METAL, DEEP);
+    tube(Vector3Lerp(a, b, .84f), Vector3Lerp(a, b, 1.02f), .37f, BRASS, DEEP);
     if (scene.detail) {
         for (int i = 0; i < 4; ++i) {
             float t = .43f + i * .104f;
-            tube(Vector3Lerp(a, b, t), Vector3Lerp(a, b, t + .027f), .322f, SHADE);
+            tube(Vector3Lerp(a, b, t), Vector3Lerp(a, b, t + .027f), .322f, BRASS, SHADE);
         }
-        tube(Vector3Lerp(a, b, 1.015f), Vector3Lerp(a, b, 1.035f), .30f, FAINT);
-        tube(Vector3Lerp(a, b, -.09f), Vector3Lerp(a, b, .04f), .126f, DEEP);
+        tube(Vector3Lerp(a, b, 1.015f), Vector3Lerp(a, b, 1.035f), .30f, BRASS, GLASS);
+        tube(Vector3Lerp(a, b, -.09f), Vector3Lerp(a, b, .04f), .126f, METAL, DEEP);
         for (int i = 0; i < 3; ++i) drum(x, .35f + i * .21f, z, .31f, .055f, LINE, 3);
     }
     for (int j = -1; j <= 1; j += 2) beam(v(x + j * .36f, 1.12f, z), v(x + j * .36f, 2.29f, z), .085f);

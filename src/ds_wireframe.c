@@ -25,6 +25,10 @@ typedef enum {
     NIGHT,
     STAR,
     JADE,
+    DOOR_NORTH,
+    DOOR_EAST,
+    DOOR_SOUTH,
+    DOOR_WEST,
     N_COLORS
 } Tone;
 
@@ -430,6 +434,17 @@ static void passage(Plate *p, double x, bool shut, bool stair, unsigned style) {
     }
 }
 
+static void passage_mark(Plate *p, double x, unsigned facing, bool stair) {
+    Tone trim = (Tone)(DOOR_NORTH + facing);
+    for (int side = -1; side <= 1; side += 2)
+        box(p, trim, INK, x + side * 78 - 5, -32, 10, 151);
+    box(p, stair ? SHADE : BRASS, INK, x - 24, -129, 48, 19);
+    for (unsigned i = 0; i <= facing; ++i) {
+        double a = x + ((double)i - facing * .5) * 9;
+        box(p, trim, INK, a - 2.5, -126, 5, 12);
+    }
+}
+
 /* At close range the joints, lamps and fluting lead the eye down the
  * passage. Skip subpixel work in the small previews on the survey plan. */
 static void threshold(Plate *p, double x, unsigned style, unsigned motif) {
@@ -732,6 +747,7 @@ static void hall(Plate *p, const DsWorld *w, unsigned face, DsViewAnchors *ancho
             bool stair = front[i] == stairs;
             passage(p, x, shut, stair, stair ? 0 : roof);
             if (!shut) threshold(p, x, stair ? 0 : roof, level + front[i]->link_id);
+            passage_mark(p, x, face, stair);
             if (anchors) anchors->exits[front[i] - w->exits] = point(p, x, 101);
         }
     } else if (fixture && (gate || w->cur_mech)) {
@@ -748,6 +764,7 @@ static void hall(Plate *p, const DsWorld *w, unsigned face, DsViewAnchors *ancho
     } else if (stairs && ds_door_bearing(w, (unsigned)(stairs - w->exits)) == (int)face) {
         passage(p, 0, false, true, roof);
         threshold(p, 0, roof, level + stairs->link_id);
+        passage_mark(p, 0, face, true);
         if (anchors) anchors->exits[stairs - w->exits] = point(p, 0, 101);
     } else {
         if (port || (fixture && w->cur_space->space_kind == 5))
@@ -991,6 +1008,8 @@ static bool render_scene(HDC target, RECT area, const DsWorld *world, double bea
     p->half_w = w * .51 / p->scale;
     p->half_h = h * .51 / p->scale;
     p->step = (grid_y*cos(bearing*PI/2) - grid_x*sin(bearing*PI/2)) * .16;
+    double lateral = grid_x * cos(bearing * PI / 2) + grid_y * sin(bearing * PI / 2);
+    p->cx -= (int)lround(lateral * 42 * p->scale * zscale(p, 1));
     p->metal = world->cur_space->tech_tier >= 5;
     double base = floor(bearing);
     unsigned facing = (unsigned)((int)base + 4) & 3u;
@@ -1017,7 +1036,7 @@ static bool render_scene(HDC target, RECT area, const DsWorld *world, double bea
     if (!saved) goto done;
     for (int i = 0; i < N_COLORS; ++i) {
         double weight = i == EDGE ? 2.4 : i == INK || i == RUST ? 1.65 : i == MID ? 1.1 : .73;
-        COLORREF color = palette[i];
+        COLORREF color = i < DOOR_NORTH ? palette[i] : ds_cardinal_color(i - DOOR_NORTH, dark);
         if (i == PAPER && world->vm.space_ch[DS_SPCH_LIGHT] < 45) color = palette[STONE];
         p->pen[i] = CreatePen(PS_SOLID, (int)fmax(1, lround(weight * p->scale)), color);
         p->brush[i] = CreateSolidBrush(color);

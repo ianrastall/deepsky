@@ -84,14 +84,14 @@ const SeedDisc g_seed_disciplines[12] = {
 };
 
 /* =========================================================================
- * 3. Compiled Technique Bytecode Pool (78 fixed 16-byte DsEffectOps)
+ * 3. Compiled Technique Bytecode Pool
  * ========================================================================= */
 
 #define OP(code, tgt, flg, sub, A, B, C) \
     { (uint8_t)(code), (uint8_t)(tgt), (uint8_t)(flg), (uint8_t)(sub), \
       (int32_t)(A), (int32_t)(B), (int32_t)(C) }
 
-const DsEffectOp g_seed_ops[78] = {
+const DsEffectOp g_seed_ops[DS_SEED_OP_COUNT] = {
     /* [0..2] Tech 0: Sweeping Cut */
     OP(DS_OP_ROLL_TEST,   DS_TGT_CHOSEN, 0, DS_ATTR_VIG, DS_SK_CLOSE, 0, 0),
     OP(DS_OP_SKIP_IF_NOT, DS_TGT_SELF,   0, DS_OUT_ANY_PASS, 1, 0, 0),
@@ -216,14 +216,22 @@ const DsEffectOp g_seed_ops[78] = {
     /* [75..77] Tech 23: Patch Conduit */
     OP(DS_OP_MOD_SPACE_STATE, DS_TGT_SPACE,  0x01, DS_SPCH_POWER, 25, 0, 0), /* Propagate */
     OP(DS_OP_MOD_VESSEL_SYS,  DS_TGT_VESSEL, 0,    0, 12, 0, 0),             /* Hull +12 */
-    OP(DS_OP_DECODE_TECH,     DS_TGT_SELF,   0,    1, 15, 0, 0)
+    OP(DS_OP_DECODE_TECH,     DS_TGT_SELF,   0,    1, 15, 0, 0),
+
+    /* [78..80] Spark, [81..82] Wisp Light, [83] First Aid */
+    OP(DS_OP_ROLL_TEST,      DS_TGT_CHOSEN,   0, DS_ATTR_SEN, DS_SK_CHANNEL, 0, 0),
+    OP(DS_OP_SKIP_IF_NOT,    DS_TGT_SELF,     0, DS_OUT_ANY_PASS, 1, 0, 0),
+    OP(DS_OP_DEAL_DAMAGE,    DS_TGT_CHOSEN,   0, DS_DMG_HEAT, DS_DICE(1,4,1), 0, -1),
+    OP(DS_OP_MOD_SPACE_STATE,DS_TGT_SPACE,   0, DS_SPCH_LIGHT, 15, 0, 0),
+    OP(DS_OP_CLEAR_COND,     DS_TGT_ALL_FOES,0, 0, DS_COND_UNSEEN, 1, 0),
+    OP(DS_OP_HEAL_VITAL,     DS_TGT_CHOSEN,   0, DS_POOL_HEALTH, DS_DICE(1,4,1), 0, 0)
 };
 
 /* =========================================================================
- * 4. Twenty-Four Starter Techniques (2 per Discipline)
+ * 4. Techniques by discipline
  * ========================================================================= */
 
-const SeedTech g_seed_techs[24] = {
+const SeedTech g_seed_techs[DS_SEED_TECH_COUNT] = {
     { "Sweeping Cut",     "1d8+2 Slash in Front band.",             0, DISC_BLADEWORK,    1, DS_TRG_ON_USE,      1, 1, DS_BAND_FRONT, DS_CH_MUNDANE,  0, 3 },
     { "Pommel Check",     "1d6 Blunt, Stagger and push 1 band.",    1, DISC_BLADEWORK,    2, DS_TRG_ON_USE,      1, 2, DS_BAND_FRONT, DS_CH_MUNDANE,  3, 5 },
     { "Interpose",        "Reflex: cut 4 dmg and absorb half.",     2, DISC_BULWARK,      1, DS_TRG_ON_ALLY_HIT, 0, 1, DS_BAND_FRONT, DS_CH_MUNDANE,  8, 2 },
@@ -247,7 +255,10 @@ const SeedTech g_seed_techs[24] = {
     { "Sluice Override",  "Mechanisms 14 (+1 Edge w/ Lubricant).",  20,DISC_CLOCKCRAFT,   1, DS_TRG_ON_USE,      1, 1, DS_BAND_MID,   DS_CH_TECH,    61, 4 },
     { "Spring-Bolt Snare","1d8+1 Pierce and Pin for 2 turns.",      21,DISC_CLOCKCRAFT,   1, DS_TRG_ON_USE,      1, 1, DS_BAND_MID,   DS_CH_TECH,    65, 4 },
     { "Arc Discharge",    "2d6 Electric, chains Wet/Conductive.",   22,DISC_TELEMETRY,    2, DS_TRG_ON_USE,      1, 2, DS_BAND_MID,   DS_CH_TECH,    69, 6 },
-    { "Patch Conduit",    "+25% Power cascade, +12 Hull, decode.",  23,DISC_TELEMETRY,    2, DS_TRG_ON_USE,      2, 2, DS_BAND_MID,   DS_CH_TECH,    75, 3 }
+    { "Patch Conduit",    "+25% Power cascade, +12 Hull, decode.",  23,DISC_TELEMETRY,    2, DS_TRG_ON_USE,      2, 2, DS_BAND_MID,   DS_CH_TECH,    75, 3 },
+    { "Spark",           "Cantrip. 1d4+1 heat.", DS_TECH_SPARK, DISC_RESONANCE, 0, DS_TRG_ON_USE, 1, 0, DS_BAND_BACK, DS_CH_ARCANE, 78, 3 },
+    { "Wisp Light",      "Cantrip. Adds light and reveals foes.", DS_TECH_WISPLIGHT, DISC_RESONANCE, 0, DS_TRG_ON_USE, 1, 0, DS_BAND_MID, DS_CH_ARCANE, 81, 2 },
+    { "First Aid",       "Restore 1d4+1 HP to a standing ally.", DS_TECH_FIRST_AID, DISC_PHYSICK, 0, DS_TRG_ON_USE, 1, 1, DS_BAND_MID, DS_CH_MUNDANE, 83, 1 }
 };
 
 /* =========================================================================

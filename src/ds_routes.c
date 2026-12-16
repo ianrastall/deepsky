@@ -178,8 +178,6 @@ bool ds_home_routes(const DsBinFile *bin, const DsBodyManifest *bodies, uint32_t
         if (s->site_id != i || s->first_level > nl || s->level_count > nl - s->first_level) return false;
         if (!s->level_count)
             ++locations;
-        else
-            ++out->hubs;
         for (uint32_t j = 0; j < s->level_count; ++j) {
             const DsLevelRec *l = &p.levels[s->first_level + j];
             if (l->site_id != i || l->level_id != j || !l->space_count || l->first_space > p.space_count ||
@@ -190,6 +188,7 @@ bool ds_home_routes(const DsBinFile *bin, const DsBodyManifest *bodies, uint32_t
                 if (sp->site_id != i || sp->level_id != j || sp->space_id != k ||
                     (!k && sp->space_kind != DS_SPACE_HUB))
                     return false;
+                out->hubs += sp->space_kind == DS_SPACE_HUB;
             }
         }
     }

@@ -172,6 +172,10 @@ typedef struct {
 
 /* API */
 void     ds_vm_init(DsVmState *vm, uint64_t rng_seed);
+uint32_t ds_vm_next_level_xp(unsigned level);
+unsigned ds_vm_award_xp(DsHeroState *hero, uint32_t xp);
+unsigned ds_vm_skill_level(unsigned skill);
+unsigned ds_vm_skill_rank(const DsHeroState *hero, unsigned skill);
 uint64_t ds_vm_rng_next(DsVmState *vm);
 int32_t  ds_vm_roll_packed_dice(DsVmState *vm, int32_t packed_dice);
 uint32_t ds_vm_actor_materials(const DsVmState *vm, uint8_t actor_idx);
