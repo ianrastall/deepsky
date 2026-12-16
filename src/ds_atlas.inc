@@ -126,9 +126,7 @@ static void draw_country_atlas(DsHudApp *app,const DsGfx *g,int left,int top,int
     const DsZoneRec *zone=&p->zones[id];
     char ztitle[24], note[128];
     snprintf(ztitle,sizeof(ztitle),"Z%u",id+1u);
-    const DsSocietyRec *soc=zone->society_id<p->society_count ? &p->societies[zone->society_id] : NULL;
-    snprintf(note,sizeof(note),"%s  ·  Choose a country to see its roads and sites",
-             soc ? ds_bin_str(&p->bin,soc->name,NULL) : "Zone schematic");
+    snprintf(note,sizeof(note),"Zone %u  ·  Choose a country to see its roads and sites",id+1u);
     top=atlas_caption(g,left,top,right,ztitle,note);
     if (!zone->region_count || zone->first_region>=p->region_count) return;
     uint32_t count=zone->region_count < p->region_count-zone->first_region ?
@@ -188,6 +186,7 @@ static void draw_region_atlas(DsHudApp *app,const DsGfx *g,int left,int top,int 
             if (e->from_site!=i || e->to_body_id!=DS_NONE_U16 || e->to_site==i ||
                 e->to_site<first || e->to_site>=end) continue;
             POINT b=atlas_position(&p->sites[e->to_site],x,y,dx,dy,min_x,min_y);
+            if (a.y != b.y && abs(b.x - a.x) > dx * 2) continue;
             unsigned state=ds_world_link_state(w,e);
             COLORREF color=state==1 || state==2 ? g->th->muted : g->th->border;
             draw_line(g->dc,a.x,a.y,b.x,b.y,color,1);
@@ -211,7 +210,6 @@ static void draw_region_atlas(DsHudApp *app,const DsGfx *g,int left,int top,int 
         POINT a=atlas_position(&p->sites[i],x,y,dx,dy,min_x,min_y);
         int head=sc(g,21), reach=sc(g,16), half=sc(g,72);
         int base=a.y - reach, stem_from=a.y-r-3, stem_to=base;
-        if (here) { base=a.y+reach+head; stem_from=a.y+r+3; stem_to=base-head; }
         COLORREF ink=here || hovered ? g->th->accent : g->th->muted;
         int l=plan_max(left+pad,a.x-half), right_edge=plan_min(right-pad,a.x+half);
         if (base-head<top || base>=bottom) continue;

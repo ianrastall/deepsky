@@ -154,7 +154,7 @@ static void draw_survey(DsHudApp *app, const DsGfx *g, int left, int top, int ri
     draw_text_u8(g->dc, g->f_keys, th->ink, x, t, r, t + bar, fmt | DT_RIGHT, text);
     t += bar + pad;
     bool wide=width>=sc(g,910);
-    int detail_left=wide ? r-sc(g,315) : l;
+    int detail_left=wide ? r-sc(g,380) : l;
     int plan_right=wide ? detail_left-sc(g,18) : r;
     int plan_width=plan_right-l;
     int detail_top=t;
